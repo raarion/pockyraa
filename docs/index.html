@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PockyRaa — teman kecil untuk desktop XFCE-mu</title>
+<meta name="description" content="Dynamic Island, menu, dan dock untuk Linux Mint XFCE. Pasang dengan satu baris.">
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#121c17;--sf:#1a261f;--ln:#2f4a3b;--tx:#f1fbf3;--mu:#b5d9c2;--ac:#60d891;--on:#0d1812}
+*{box-sizing:border-box;margin:0}body{background:var(--bg);color:var(--tx);font:17px/1.6 Nunito,system-ui,sans-serif}
+main{max-width:920px;margin:auto;padding:24px 20px 60px}section{margin-top:72px}
+h1{font-size:clamp(2.1rem,7vw,4rem);line-height:1.05;font-weight:900;margin:36px 0 14px}h2{margin-bottom:14px}p{color:var(--mu)}a{color:var(--ac)}
+.isle{width:max-content;margin:auto;background:var(--sf);border:1px solid var(--ln);border-radius:40px;padding:8px 22px 8px 10px;display:flex;gap:12px;align-items:center;font-weight:700}
+.poko{width:34px;height:28px;background:var(--ac);border-radius:50% 50% 35% 35%;position:relative}
+.poko:before,.poko:after{content:"";position:absolute;top:12px;left:9px;width:5px;height:6px;border-radius:50%;background:var(--on)}.poko:after{left:21px}
+.hero{text-align:center}img{max-width:100%;height:auto}
+.pick{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+button{font:700 15px Nunito,system-ui,sans-serif;border:1px solid var(--ln);background:var(--sf);color:var(--tx);border-radius:20px;padding:8px 16px;cursor:pointer}
+button[aria-pressed=true],#copy{background:var(--ac);color:var(--on);border-color:var(--ac)}:focus-visible{outline:2px solid var(--tx);outline-offset:2px}
+pre{background:#09100c;border:1px solid var(--ln);border-radius:14px;padding:16px;overflow-x:auto;margin-bottom:10px;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:20px;align-items:start}
+ol{padding-left:22px}li{margin-bottom:10px;color:var(--mu)}code{color:var(--ac)}
+</style></head><body><main>
+<div class="isle"><span class="poko" aria-hidden="true"></span><span id="clock">PockyRaa</span></div>
+<div class="hero"><h1>Desktop XFCE-mu,<br>sekarang punya teman.</h1>
+<p>Dynamic Island, menu aplikasi, dan dock mengambang, ditemani Poko si slime. Python + GTK, gratis, lisensi MIT.</p></div>
+
+<section id="pasang"><h2>Pilih paketmu</h2>
+<div class="pick" role="group" aria-label="Paket">
+<button data-f="full" aria-pressed="true">Lengkap</button><button data-f="core" aria-pressed="false">Inti saja</button>
+<button data-f="menu" aria-pressed="false">+ Menu</button><button data-f="dock" aria-pressed="false">+ Dock</button></div>
+<pre><code id="cmd">curl -fsSL https://raw.githubusercontent.com/raarion/pockyraa/main/installers/install-full.sh | bash</code></pre>
+<button id="copy">Salin perintah</button></section>
+
+<section><h2>Cara pasang yang benar</h2><ol>
+<li>Buka Terminal dengan <code>Ctrl+Alt+T</code>, sebagai user biasa.</li>
+<li>Tempel perintah di atas. <b>Jangan</b> tambahkan <code>sudo</code>.</li>
+<li>Jika diminta, ketik kata sandimu untuk memasang paket yang belum ada.</li>
+<li>Tunggu tulisan <code>Beres!</code>. Pulau muncul di atas layar.</li>
+<li>Logout lalu login sekali agar autostart dan PATH aktif.</li></ol>
+<p>Ingin memeriksa dulu? Unduh skripnya, baca, lalu jalankan dengan <code>--dry-run</code>. Mencopot: jalankan installer dengan <code>--uninstall</code>.</p></section>
+
+<section><h2>Kenalan dengan PockyRaa</h2><div class="grid">
+<div><img src="img/panel.png" alt="Panel dengan kalender dan jadwal sholat"><p>Jam, kalender Hijriyah, jadwal sholat, media, rak berkas, tugas, dan catatan dalam satu pulau.</p></div>
+<div><img src="img/menu.png" alt="Menu aplikasi"><p>Menu dengan pencarian, favorit, dan kalkulator.</p></div></div>
+<p style="margin-top:28px"><img src="img/dock.png" alt="Dock cakar"><br>Dock cakar: pin, jendela, dan pencarian. Malam hari Poko ikut mengantuk.</p></section>
+
+<section><p><a href="https://github.com/raarion/pockyraa">Kode sumber di GitHub</a></p></section>
+</main><script>
+const cmd=document.getElementById('cmd'),copy=document.getElementById('copy'),clock=document.getElementById('clock');
+document.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{
+document.querySelectorAll('[data-f]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+cmd.textContent=cmd.textContent.replace(/install-\w+\.sh/,`install-${b.dataset.f}.sh`);copy.textContent='Salin perintah'});
+copy.onclick=()=>navigator.clipboard.writeText(cmd.textContent).then(()=>copy.textContent='Tersalin',()=>copy.textContent='Blok teks lalu Ctrl+C');
+const tick=()=>clock.textContent=new Date().toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'});tick();setInterval(tick,1000);
+</script></body></html>
