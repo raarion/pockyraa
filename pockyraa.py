@@ -2042,7 +2042,7 @@ class PockyRaaIsland(Gtk.Window):
         self._add_hitbox(bx, by, bw, bh, cycle_acc, "poko:cycle")
 
         tx = bx + bw + 18
-        draw_text(cr, f"{greet}, Raa", tx, y + 38, size=18, bold=True, color=t["tx"])
+        draw_text(cr, f"{greet}, Boss!", tx, y + 38, size=18, bold=True, color=t["tx"])
         clk_main = now.strftime("%H:%M")
         sec_txt = now.strftime(":%S")
         cw = draw_text(cr, clk_main, tx, y + 78, size=30, bold=True, color=t["tx"])
