@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
 """
-PockyRaa v3.9 — Dynamic Island GTK 3 + Python 3 untuk Linux Mint XFCE.
-Pembaruan & perapian:
-- Struktur berkas & urutan import/fungsi dirapikan (shutil dipindah ke atas)
-- Komentar judul ditambahkan di setiap fungsi, metode, dan blok logika
-- Smart Toggle PockyRaa-Menu & PockyRaa-Dock selesai diintegrasikan:
-  * Perbaikan indentasi & posisi metode `set_module_enabled` di dalam PockyRaaIsland
-  * Penyimpanan & pemuatan `menu_enabled` dan `dock_enabled` di `prefs.txt`
-  * Guard `menu_enabled` pada animasi tangan slime (`_draw_slime_menu_arm`)
-  * UI 2 tombol toggle pintar (Menu & Dock) di bagian Tema & Posisi Pulau
-  * Toast/kartu notifikasi Poko dengan tombol [Lihat Caranya] & [Tutup]
+PockyRaa v1.0 — Dynamic Island GTK 3 + Python 3 untuk Linux Mint XFCE.
 """
 
 import math

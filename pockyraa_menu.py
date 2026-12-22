@@ -1,31 +1,6 @@
 #!/usr/bin/env python3
 """
-PockyRaa Menu 2.0 — menu aplikasi yang muncul dari tombol tangan slime Poko.
-
-Perpaduan bahasa desain Windows 11 (kartu berlapis, footer pengguna + power,
-aksen tipis) dan macOS (kolom pencarian pil, chip kategori, tipografi lapang).
-
-Fitur
------
-* Grid aplikasi dari berkas .desktop, ikon dimuat *lazy* hanya untuk sel yang
-  terlihat (cache LRU kecil) -> RAM rendah saat dibuka maupun idle.
-* Proses berakhir saat menu ditutup: 0 MB saat idle. Indeks aplikasi di-cache
-  ke disk sehingga pembukaan berikutnya hampir instan.
-* Pencarian real-time berperingkat (awalan, kata, inisial, kata kunci, fuzzy).
-* Mode cepat di kolom pencarian:  ``2*(3+4)``  kalkulator,  ``> cmd``  jalankan
-  perintah,  dan fallback pencarian web bila tidak ada hasil.
-* Chip kategori (Semua, Favorit, Terbaru, kategori XDG).
-* Klik kanan: Buka, Sematkan/Lepas favorit, serta Desktop Actions aplikasi.
-* Footer pengguna + menu Power (kunci, suspend, logout, reboot, matikan)
-  dengan konfirmasi untuk aksi destruktif.
-* Pengaturan: tema (sama dengan PockyRaa), ukuran ikon, posisi, perilaku.
-* Satu instance: memicu ulang saat menu terbuka akan menutupnya (toggle).
-* Keyboard: panah, Enter, Esc, Ctrl+, (pengaturan), Ctrl+F, ketik langsung.
-
-Catatan
--------
-* Lebar 30% layar, tinggi penuh area kerja, jarak 30px dari tepi.
-* Pada Wayland murni, posisi jendela dikendalikan compositor (move() diabaikan).
+PockyRaa Menu v1.0 — menu aplikasi yang muncul dari tombol tangan slime Poko.
 """
 from __future__ import annotations
 

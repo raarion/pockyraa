@@ -1,23 +1,7 @@
 #!/usr/bin/env python3
 """
-PockyRaa-Dock v4 — Floating Action Button (FAB) Cakar -> Kapsul Bar GTK 3 + Cairo.
-Sesuai skema ekosistem PockyRaa v3.9:
-
-- Mode idle   : FAB bulat kecil berikon cakar kucing (paw-print), bebas di-drag (tahan klik kiri & geser)
-- Hover       : FAB berubah jadi mata PoKo (malam 20:00-05:00 = mata ngantuk, siang = mata berpupil api)
-                + gelembung chat acak yang arahnya otomatis menghindari kapsul/flyout/tepi layar
-- Kapsul bar  : memanjang halus saat hover (hysteresis ~220ms, input shape dinamis = tembus klik)
-- Tombol bawaan (hide/show di Setting):
-    Home, Recent, Favorite, Search, Files, Browser, Terminal, Quick Command, Setting
-- Recent      : daftar jendela terbuka dengan ikon ASLI aplikasi, urut yang terakhir dipakai,
-                klik = fokus, klik kanan = taruh di dock / tutup jendela
-- Favorite    : gaya "Pin to dock" ala Plank: pin dari Recent, Search, atau pemilih aplikasi;
-                tampil langsung di kapsul; klik kanan = naik/turun/ubah/lepas
-- Quick Command: kotak textarea -> Run (Ctrl+Enter) langsung menjalankan + menampilkan output
-- Search      : toggle [komputer | browser]; browser = langsung Google, komputer = APP / WIN /
-                FOLDER / FILE / CALC / RUN dalam satu daftar berkategori
-- Auto-sync tema dari ~/.local/state/pockyraa/prefs.txt, config di dock_config.json,
-  favorit di ~/.cache/pockyraa/dock.txt (format lama tetap kompatibel)
+PockyRaa-Dock v1.0 — Floating Action Button (FAB) Cakar -> Kapsul Bar GTK 3 + Cairo.
+Sesuai skema ekosistem PockyRaa v1.0:
 """
 
 import array
