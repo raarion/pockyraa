@@ -1,0 +1,3242 @@
+#!/usr/bin/env python3
+"""
+PockyRaa v3.9 — Dynamic Island GTK 3 + Python 3 untuk Linux Mint XFCE.
+Pembaruan & perapian:
+- Struktur berkas & urutan import/fungsi dirapikan (shutil dipindah ke atas)
+- Komentar judul ditambahkan di setiap fungsi, metode, dan blok logika
+- Smart Toggle PockyRaa-Menu & PockyRaa-Dock selesai diintegrasikan:
+  * Perbaikan indentasi & posisi metode `set_module_enabled` di dalam PockyRaaIsland
+  * Penyimpanan & pemuatan `menu_enabled` dan `dock_enabled` di `prefs.txt`
+  * Guard `menu_enabled` pada animasi tangan slime (`_draw_slime_menu_arm`)
+  * UI 2 tombol toggle pintar (Menu & Dock) di bagian Tema & Posisi Pulau
+  * Toast/kartu notifikasi Poko dengan tombol [Lihat Caranya] & [Tutup]
+"""
+
+import math
+import os
+import random
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, date
+from pathlib import Path
+
+
+# ============================================================
+# 0. AUTO-DETACH DARI TERMINAL (AGAR TIDAK IKUT TERTUTUP)
+# ============================================================
+def detach_from_terminal_if_needed():
+    """Melepaskan proses dari terminal agar tetap berjalan di latar belakang."""
+    if "--foreground" in sys.argv:
+        return
+    if os.environ.get("POCKYRAA_DETACHED") == "1":
+        return
+    if sys.stdout.isatty() or sys.stdin.isatty() or "--daemon" in sys.argv:
+        env = os.environ.copy()
+        env["POCKYRAA_DETACHED"] = "1"
+        args = [sys.executable, os.path.abspath(__file__)] + [
+            a for a in sys.argv[1:] if a != "--daemon"
+        ]
+        subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+        print("PockyRaa berjalan di latar belakang. Terminal ini aman untuk ditutup.")
+        sys.exit(0)
+
+
+detach_from_terminal_if_needed()
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gtk, Gdk, GLib
+import cairo
+
+
+# ============================================================
+# 1. KONSTANTA, PATH & KONTRAK MODUL EKOSISTEM
+# ============================================================
+HOME = Path.home()
+CACHE_DIR = HOME / ".cache" / "pockyraa"
+STATE_DIR = HOME / ".local" / "state" / "pockyraa"
+TODOS_FILE = CACHE_DIR / "todos.txt"
+QUICK_FILE = CACHE_DIR / "quickcmd.txt"
+NOTES_FILE = CACHE_DIR / "notes.txt"
+SHELF_FILE = CACHE_DIR / "shelf.txt"
+PREFS_FILE = STATE_DIR / "prefs.txt"
+LOC_FILE = STATE_DIR / "location.txt"
+
+DIM = {
+    "open_w": 720,
+    "idle_w": 226,
+    "idle_h": 54,
+    "slime_pad_l": 64,
+    "open_h": 690,
+    "edge_gap": 10,
+    "pad": 16,
+    "radius": 24,
+    "scroll_step": 88,
+}
+
+THEMES = {
+    "mint": {
+        "bg": (0.071, 0.110, 0.090),
+        "sf": (0.102, 0.149, 0.122),
+        "sf2": (0.137, 0.192, 0.157),
+        "ln": (0.694, 0.925, 0.769),
+        "tx": (0.945, 0.984, 0.953),
+        "tx2": (0.710, 0.851, 0.761),
+        "tx3": (0.498, 0.643, 0.553),
+        "ac": (0.376, 0.847, 0.569),
+        "onac": (0.051, 0.094, 0.071),
+        "warn": (0.945, 0.620, 0.310),
+    },
+    "shadow": {
+        "bg": (0.035, 0.035, 0.043),
+        "sf": (0.082, 0.082, 0.098),
+        "sf2": (0.125, 0.125, 0.149),
+        "ln": (0.450, 0.450, 0.550),
+        "tx": (0.957, 0.957, 0.965),
+        "tx2": (0.631, 0.631, 0.675),
+        "tx3": (0.443, 0.443, 0.486),
+        "ac": (0.541, 0.769, 1.000),
+        "onac": (0.035, 0.035, 0.043),
+        "warn": (0.945, 0.620, 0.310),
+    },
+    "gosh": {
+        "bg": (0.984, 0.984, 0.992),
+        "sf": (0.937, 0.937, 0.953),
+        "sf2": (0.886, 0.886, 0.910),
+        "ln": (0.550, 0.550, 0.620),
+        "tx": (0.075, 0.075, 0.090),
+        "tx2": (0.345, 0.345, 0.386),
+        "tx3": (0.553, 0.553, 0.596),
+        "ac": (0.180, 0.439, 0.890),
+        "onac": (1.0, 1.0, 1.0),
+        "warn": (0.890, 0.439, 0.180),
+    },
+    "pastel": {
+        "bg": (0.345, 0.137, 0.196),
+        "sf": (0.412, 0.180, 0.251),
+        "sf2": (0.494, 0.227, 0.310),
+        "ln": (1.0, 0.839, 0.871),
+        "tx": (1.0, 0.933, 0.945),
+        "tx2": (0.945, 0.769, 0.804),
+        "tx3": (0.812, 0.596, 0.647),
+        "ac": (1.0, 0.776, 0.820),
+        "onac": (0.290, 0.090, 0.153),
+        "warn": (0.945, 0.780, 0.310),
+    },
+    "neon": {
+        "bg": (0.027, 0.020, 0.059),
+        "sf": (0.067, 0.051, 0.122),
+        "sf2": (0.106, 0.082, 0.200),
+        "ln": (0.176, 1.0, 0.769),
+        "tx": (0.918, 1.0, 0.973),
+        "tx2": (0.561, 0.941, 0.839),
+        "tx3": (0.345, 0.588, 0.541),
+        "ac": (0.282, 1.0, 0.745),
+        "onac": (0.027, 0.020, 0.059),
+        "warn": (1.0, 0.745, 0.282),
+    },
+}
+
+MODULE_SPECS = {
+    "menu": {
+        "label": "PockyRaa-Menu",
+        "files": ("pockyraa_menu.py", "pockyraa-menu.py"),
+        "bins": ("pockyraa-menu",),
+        "docs": ("DOCS/INSTALL-MENU.md", "INSTALL-MENU.md", "README.md"),
+        "url": "https://github.com/raarion/pockyraa#pockyraa-menu",
+    },
+    "dock": {
+        "label": "PockyRaa-Dock",
+        "files": ("pockyraa_dock.py", "pockyraa-dock.py"),
+        "bins": ("pockyraa-dock",),
+        "docs": ("DOCS/INSTALL-DOCK.md", "INSTALL-DOCK.md", "README.md"),
+        "url": "https://github.com/raarion/pockyraa#pockyraa-dock",
+    },
+}
+
+CITIES = [
+    {"name": "Batam", "kec": "-", "kab": "Kepulauan Riau", "lat": 1.05, "lon": 104.03, "tz": 7},
+    {"name": "Kab. Tangerang", "kec": "Pakuhaji", "kab": "Kabupaten Tangerang", "lat": -6.08, "lon": 106.92, "tz": 7},
+    {"name": "Jakarta", "kec": "Menteng", "kab": "Jakarta Pusat", "lat": -6.20, "lon": 106.85, "tz": 7},
+    {"name": "Bandung", "kec": "Coblong", "kab": "Bandung", "lat": -6.92, "lon": 107.61, "tz": 7},
+    {"name": "Yogyakarta", "kec": "Gondokusuman", "kab": "Yogyakarta", "lat": -7.80, "lon": 110.37, "tz": 7},
+    {"name": "Surabaya", "kec": "Genteng", "kab": "Surabaya", "lat": -7.25, "lon": 112.75, "tz": 7},
+    {"name": "Medan", "kec": "Medan Kota", "kab": "Medan", "lat": 3.59, "lon": 98.67, "tz": 7},
+    {"name": "Makassar", "kec": "Mariso", "kab": "Makassar", "lat": -5.15, "lon": 119.43, "tz": 8},
+    {"name": "Denpasar", "kec": "Denpasar Selatan", "kab": "Denpasar", "lat": -8.65, "lon": 115.22, "tz": 8},
+]
+
+WEEKDAY_ID = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"]
+WEEKDAY_SHORT = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+MONTH_ID = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+]
+MONTH_SHORT = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+    "Jul", "Agu", "Sep", "Okt", "Nov", "Des"
+]
+HIJRI_MONTH = [
+    "Muharram", "Safar", "Rabiul Awal", "Rabiul Akhir",
+    "Jumadil Awal", "Jumadil Akhir", "Rajab", "Syaaban", "Ramadhan", "Syawal",
+    "Zulkaidah", "Zulhijah"
+]
+
+ACCESSORIES = ["none", "kopiah", "headset", "kacamata", "pita", "kupluk"]
+ACC_LABEL = {
+    "none": "Polos",
+    "kopiah": "Kopiah",
+    "headset": "Headset",
+    "kacamata": "Kacamata",
+    "pita": "Pita",
+    "kupluk": "Kupluk",
+}
+
+POSITIONS = ["top", "left", "right", "notch"]
+POS_LABEL = {"top": "Atas", "left": "Kiri", "right": "Kanan", "notch": "Notch"}
+FONT_FAMILY = "Nunito"
+
+
+# ============================================================
+# 2. ALGORITMA SHOLAT (NOAA + Kemenag) & HIJRIYAH
+# ============================================================
+def julian_day(year: int, month: int, day: int, hour_utc: float = 0.0) -> float:
+    """Menghitung nilai Julian Day dari tanggal Masehi."""
+    if month <= 2:
+        year -= 1
+        month += 12
+    a = year // 100
+    b = 2 - a + (a // 4)
+    jd = int(365.25 * (year + 4716)) + int(30.6001 * (month + 1)) + day + b - 1524.5
+    return jd + hour_utc / 24.0
+
+
+def sun_position(jd: float):
+    """Menghitung deklinasi matahari dan equation of time pada Julian Day tertentu."""
+    d = jd - 2451545.0
+    g = (357.529 + 0.98560028 * d) % 360.0
+    q = (280.459 + 0.98564736 * d) % 360.0
+    l_deg = q + 1.915 * math.sin(math.radians(g)) + 0.020 * math.sin(math.radians(2 * g))
+    e = 23.439 - 3.6e-7 * d
+    ra_hr = math.degrees(
+        math.atan2(math.cos(math.radians(e)) * math.sin(math.radians(l_deg)),
+                   math.cos(math.radians(l_deg)))
+    ) / 15.0
+    ra_hr = (ra_hr + 24.0) % 24.0
+    eqt = q / 15.0 - ra_hr
+    eqt = ((eqt + 12.0) % 24.0 + 24.0) % 24.0 - 12.0
+    decl = math.degrees(math.asin(math.sin(math.radians(e)) * math.sin(math.radians(l_deg))))
+    return decl, eqt
+
+
+def time_angle(lat: float, decl: float, altitude: float) -> float:
+    """Menghitung sudut waktu (jam) untuk ketinggian matahari tertentu."""
+    lat_r = math.radians(lat)
+    dec_r = math.radians(decl)
+    alt_r = math.radians(altitude)
+    num = math.sin(alt_r) - math.sin(lat_r) * math.sin(dec_r)
+    den = math.cos(lat_r) * math.cos(dec_r)
+    val = max(-1.0, min(1.0, num / den))
+    return math.degrees(math.acos(val)) / 15.0
+
+
+def asr_altitude(lat: float, decl: float, factor: float = 1.0) -> float:
+    """Menghitung sudut ketinggian matahari untuk waktu Asar."""
+    lat_r = math.radians(lat)
+    dec_r = math.radians(decl)
+    return math.degrees(math.atan(1.0 / (factor + math.tan(abs(lat_r - dec_r)))))
+
+
+def compute_prayer(lat: float, lon: float, tz: float, year: int, month: int, day: int):
+    """Menghitung 6 jadwal waktu (Subuh, Terbit, Zuhur, Asar, Magrib, Isya)."""
+    jd0 = julian_day(year, month, day)
+    decl, eqt = sun_position(jd0)
+    dhuhr = 12.0 + tz - lon / 15.0 - eqt / 60.0 + 65.0 / 3600.0
+    fajr_t = dhuhr - time_angle(lat, decl, -20.0)
+    sunrise_t = dhuhr - time_angle(lat, decl, -0.833)
+    asr_t = dhuhr + time_angle(lat, decl, asr_altitude(lat, decl, 1.0))
+    maghrib_t = dhuhr + time_angle(lat, decl, -0.833)
+    isha_t = dhuhr + time_angle(lat, decl, -18.0)
+    return [
+        {"name": "Subuh", "t": fajr_t},
+        {"name": "Terbit", "t": sunrise_t},
+        {"name": "Zuhur", "t": dhuhr},
+        {"name": "Asar", "t": asr_t},
+        {"name": "Magrib", "t": maghrib_t},
+        {"name": "Isya", "t": isha_t},
+    ]
+
+
+def fmt_hm(hours: float) -> str:
+    """Memformat nilai jam desimal menjadi string HH:MM."""
+    h = hours % 24.0
+    if h < 0:
+        h += 24.0
+    total_m = int(round(h * 60.0)) % 1440
+    return f"{total_m // 60:02d}:{total_m % 60:02d}"
+
+
+def countdown_str(mins: float) -> str:
+    """Memformat sisa menit menjadi string hitung mundur (mis. '1j 15m')."""
+    m = max(0, int(round(mins)))
+    if m >= 60:
+        return f"{m // 60}j {m % 60}m"
+    return f"{m}m"
+
+
+def to_hijri(year: int, month: int, day: int):
+    """Mengonversi tanggal Masehi menjadi tuple Hijriyah (tahun, bulan, hari)."""
+    jd = julian_day(year, month, day)
+    l1 = jd - 1948439.5
+    n = int(math.floor(l1 / 10631.0))
+    rem = l1 - 10631 * n
+    if rem >= 30 * 354:
+        j = int(math.floor((rem - 30 * 354 + 1) / 355.0))
+    else:
+        j = int(math.floor(rem / 354.0))
+    l2 = rem - 354 * j - int(math.floor((j + 2) / 11.0))
+    if l2 < 0:
+        l2 += 354
+        j -= 1
+    hy = 30 * n + j + 1
+    doy = int(math.floor(l2 + 0.5))
+    lens = [30, 29, 30, 29, 30, 29, 30, 29, 30, 29, 30, 29]
+    cyc = ((hy - 1) % 30) + 1
+    if cyc in (2, 5, 7, 10, 13, 16, 18, 21, 24, 26, 29):
+        lens[11] = 30
+    hm_idx = 1
+    d = doy
+    for i in range(12):
+        if d <= lens[i]:
+            hm_idx = i + 1
+            break
+        d -= lens[i]
+    return hy, hm_idx, max(1, d)
+
+
+def hijri_str(dt: datetime) -> str:
+    """Mengembalikan tanggal Hijriyah terformat sebagai string."""
+    hy, hm, hd = to_hijri(dt.year, dt.month, dt.day)
+    return f"{hd} {HIJRI_MONTH[hm - 1]} {hy} H"
+
+
+def days_in_month(year: int, month: int) -> int:
+    """Mengembalikan jumlah hari pada bulan & tahun tertentu (mendukung kabisat)."""
+    if month == 2:
+        leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
+        return 29 if leap else 28
+    return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+
+
+# ============================================================
+# 3. UTILITAS SISTEM, RESOLVER MODUL, WIFI, MEDIA & LAUNCHER
+# ============================================================
+def run_cmd(cmd: str, timeout: float = 2.5) -> str:
+    """Menjalankan perintah shell secara sinkron dan mengembalikan output stdout."""
+    try:
+        out = subprocess.check_output(
+            ["bash", "-c", cmd],
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            text=True,
+        )
+        return out.strip()
+    except Exception:
+        return ""
+
+
+def spawn_detached(cmd: str):
+    """Menjalankan perintah shell secara terpisah (detached) di latar belakang."""
+    try:
+        subprocess.Popen(
+            ["bash", "-c", cmd],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception:
+        pass
+
+
+def resolve_module_path(module_key: str):
+    """Mencari berkas skrip atau biner modul opsional (menu/dock) di direktori standar."""
+    spec = MODULE_SPECS.get(module_key)
+    if not spec:
+        return None
+    base_dir = Path(__file__).resolve().parent
+    search_dirs = [
+        base_dir,
+        HOME / ".local/share/pockyraa",
+        HOME / ".local/lib/pockyraa",
+    ]
+    for d in search_dirs:
+        for fname in spec["files"]:
+            candidate = d / fname
+            if candidate.is_file():
+                return candidate
+    for bname in spec["bins"]:
+        found = shutil.which(bname)
+        if found:
+            return Path(found)
+    return None
+
+
+def resolve_module_guide(module_key: str):
+    """Mengembalikan URI panduan lokal atau URL GitHub untuk modul tertentu."""
+    spec = MODULE_SPECS.get(module_key)
+    if not spec:
+        return None
+    base_dir = Path(__file__).resolve().parent
+    search_dirs = [base_dir, HOME / ".local/share/pockyraa", HOME / ".config/pockyraa"]
+    for d in search_dirs:
+        for doc in spec["docs"]:
+            p = d / doc
+            if p.is_file():
+                return p.as_uri()
+    return spec["url"]
+
+
+def scan_desktop_apps():
+    """Memindai berkas .desktop sistem & pengguna untuk menu launcher aplikasi."""
+    dirs = [
+        Path("/usr/share/applications"),
+        Path("/usr/local/share/applications"),
+        HOME / ".local/share/applications",
+    ]
+    apps = []
+    seen = set()
+    for d in dirs:
+        if not d.exists():
+            continue
+        for fp in sorted(d.glob("*.desktop")):
+            if fp.name in seen:
+                continue
+            seen.add(fp.name)
+            try:
+                name = ""
+                exec_cmd = ""
+                no_display = False
+                categories = ""
+                for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("[") and line != "[Desktop Entry]":
+                        break
+                    if line.startswith("Name=") and not name:
+                        name = line.split("=", 1)[1].strip()
+                    elif line.startswith("Exec=") and not exec_cmd:
+                        raw = line.split("=", 1)[1].strip()
+                        exec_cmd = re.sub(r"\s+%[fFuUdDnNickvm]", "", raw).strip()
+                    elif line.startswith("NoDisplay=true") or line.startswith("Hidden=true"):
+                        no_display = True
+                    elif line.startswith("Categories="):
+                        categories = line.split("=", 1)[1].strip()
+                if name and exec_cmd and not no_display:
+                    apps.append({
+                        "name": name,
+                        "exec": exec_cmd,
+                        "cat": categories.split(";")[0] if categories else "App",
+                    })
+            except Exception:
+                continue
+    apps.sort(key=lambda x: x["name"].lower())
+    return apps
+
+
+class SystemMonitor:
+    """Memantau status sistem (volume, Wi-Fi, Bluetooth, baterai, media, CPU/RAM/NET)."""
+
+    def __init__(self):
+        """Inisialisasi cache metrik sistem dan riwayat grafik."""
+        self.last_refresh = 0.0
+        self.vol = 50
+        self.vol_mute = False
+        self.wifi = False
+        self.wifi_ssid = ""
+        self.wifi_list = []
+        self.wifi_scanning = False
+        self.wifi_status_msg = ""
+        self.bt = False
+
+        self.media_status = "Stopped"
+        self.media_title = ""
+        self.media_artist = ""
+
+        self.cpu_cur = 0.0
+        self.ram_cur = 0.0
+        self.net_cur = 0.0
+        self.bat = "AC"
+        self.cpu_hist = []
+        self.ram_hist = []
+        self.net_hist = []
+        self._prev_cpu = None
+        self._prev_net = None
+        self._prev_net_t = None
+
+    def _read_cpu_pct(self) -> float:
+        """Membaca persentase penggunaan CPU dari /proc/stat."""
+        try:
+            with open("/proc/stat", "r") as f:
+                parts = f.readline().split()[1:]
+            vals = [int(x) for x in parts[:8]]
+            idle = vals[3] + vals[4]
+            total = sum(vals)
+            if self._prev_cpu is not None:
+                dt = total - self._prev_cpu[0]
+                di = idle - self._prev_cpu[1]
+                if dt > 0:
+                    self._prev_cpu = (total, idle)
+                    return max(0.0, min(100.0, (dt - di) * 100.0 / dt))
+            self._prev_cpu = (total, idle)
+        except Exception:
+            pass
+        return self.cpu_cur
+
+    def _read_ram_pct(self) -> float:
+        """Membaca persentase penggunaan RAM dari /proc/meminfo."""
+        try:
+            info = {}
+            with open("/proc/meminfo", "r") as f:
+                for line in f:
+                    if line.startswith(("MemTotal:", "MemAvailable:")):
+                        k, v = line.split(":")
+                        info[k] = float(v.strip().split()[0])
+            total = info.get("MemTotal", 0.0)
+            avail = info.get("MemAvailable", 0.0)
+            if total > 0:
+                return max(0.0, min(100.0, (total - avail) * 100.0 / total))
+        except Exception:
+            pass
+        return self.ram_cur
+
+    def _read_net_kbs(self) -> float:
+        """Menghitung kecepatan trafik jaringan total (KB/s) dari /proc/net/dev."""
+        now_t = time.monotonic()
+        rx_tx = 0
+        try:
+            with open("/proc/net/dev", "r") as f:
+                for line in f.readlines()[2:]:
+                    iface, data = line.split(":", 1)
+                    if iface.strip() == "lo":
+                        continue
+                    fields = data.split()
+                    rx_tx += int(fields[0]) + int(fields[8])
+            if self._prev_net is not None and self._prev_net_t is not None:
+                elapsed = max(0.1, now_t - self._prev_net_t)
+                diff = max(0, rx_tx - self._prev_net)
+                self._prev_net = rx_tx
+                self._prev_net_t = now_t
+                return (diff / 1024.0) / elapsed
+            self._prev_net = rx_tx
+            self._prev_net_t = now_t
+        except Exception:
+            pass
+        return self.net_cur
+
+    def _read_battery(self) -> str:
+        """Membaca kapasitas baterai dari /sys/class/power_supply atau mengembalikan 'AC'."""
+        bat_root = Path("/sys/class/power_supply")
+        if not bat_root.exists():
+            return "AC"
+        for p in sorted(bat_root.iterdir()):
+            if p.name.startswith("BAT"):
+                cap = p / "capacity"
+                if cap.exists():
+                    return cap.read_text().strip()
+        return "AC"
+
+    def refresh_media(self):
+        """Memperbarui status, judul, dan artis pemutar media lewat playerctl."""
+        st = run_cmd("playerctl status 2>/dev/null", timeout=0.6)
+        if st in ("Playing", "Paused"):
+            self.media_status = st
+            self.media_title = run_cmd("playerctl metadata title 2>/dev/null", timeout=0.6) or "Media Aktif"
+            self.media_artist = run_cmd("playerctl metadata artist 2>/dev/null", timeout=0.6)
+        else:
+            self.media_status = "Stopped"
+            self.media_title = ""
+            self.media_artist = ""
+
+    def refresh(self, force: bool = False, is_open: bool = False):
+        """Menyegarkan seluruh metrik sistem dengan interval adaptif (idle vs open)."""
+        now = time.monotonic()
+        interval = 1.2 if is_open else 3.5
+        if not force and (now - self.last_refresh) < interval:
+            return
+        self.last_refresh = now
+
+        v_str = run_cmd("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -oE '[0-9]+%' | head -1", timeout=0.6)
+        if v_str.endswith("%"):
+            try:
+                self.vol = int(v_str[:-1])
+            except ValueError:
+                pass
+        m_str = run_cmd("pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | grep -oE 'yes|no'", timeout=0.6)
+        if m_str:
+            self.vol_mute = (m_str == "yes")
+
+        self.wifi = (run_cmd("nmcli -t -f WIFI g 2>/dev/null", timeout=0.6) == "enabled")
+        if self.wifi:
+            active_line = run_cmd("nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | grep '^yes:' | head -1", timeout=0.8)
+            self.wifi_ssid = active_line.split(":", 1)[1] if ":" in active_line else ""
+        else:
+            self.wifi_ssid = ""
+
+        self.bt = ("Powered: yes" in run_cmd("bluetoothctl show 2>/dev/null", timeout=0.6))
+        self.bat = self._read_battery()
+        self.refresh_media()
+
+        if is_open:
+            self.cpu_cur = round(self._read_cpu_pct(), 1)
+            self.ram_cur = round(self._read_ram_pct(), 1)
+            self.net_cur = round(self._read_net_kbs(), 1)
+
+            for arr, val in (
+                (self.cpu_hist, self.cpu_cur),
+                (self.ram_hist, self.ram_cur),
+                (self.net_hist, self.net_cur),
+            ):
+                arr.append(val)
+                if len(arr) > 40:
+                    arr.pop(0)
+
+    def scan_wifi_async(self, done_cb=None):
+        """Memindai jaringan Wi-Fi secara asinkron di thread latar belakang."""
+        if self.wifi_scanning:
+            return
+        self.wifi_scanning = True
+        self.wifi_status_msg = "Memindai jaringan Wi-Fi..."
+
+        def worker():
+            out = run_cmd(
+                "nmcli -t -f ACTIVE,SSID,SIGNAL,SECURITY dev wifi list --rescan auto 2>/dev/null",
+                timeout=6.0,
+            )
+            nets = []
+            seen = set()
+            for line in out.splitlines():
+                parts = line.split(":")
+                if len(parts) < 4:
+                    continue
+                active = parts[0] == "yes"
+                sec = parts[-1].strip()
+                sig = parts[-2].strip()
+                ssid = ":".join(parts[1:-2]).strip()
+                if not ssid or ssid in seen:
+                    continue
+                seen.add(ssid)
+                try:
+                    sig_i = int(sig)
+                except ValueError:
+                    sig_i = 0
+                nets.append({
+                    "ssid": ssid,
+                    "active": active,
+                    "signal": sig_i,
+                    "secure": bool(sec and sec != "--"),
+                })
+            nets.sort(key=lambda x: (not x["active"], -x["signal"]))
+            self.wifi_list = nets[:8]
+            self.wifi_scanning = False
+            self.wifi_status_msg = "" if nets else "Tidak ada jaringan Wi-Fi terdeteksi."
+            if done_cb:
+                GLib.idle_add(done_cb)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def connect_wifi_async(self, ssid: str, password: str = "", done_cb=None):
+        """Menyambungkan ke jaringan Wi-Fi secara asinkron via nmcli."""
+        self.wifi_status_msg = f"Menyambungkan ke {ssid}..."
+
+        def worker():
+            q_ssid = shlex.quote(ssid)
+            if password:
+                q_pass = shlex.quote(password)
+                cmd = f"nmcli dev wifi connect {q_ssid} password {q_pass}"
+            else:
+                cmd = f"nmcli con up id {q_ssid} || nmcli dev wifi connect {q_ssid}"
+            proc = subprocess.run(
+                ["bash", "-c", cmd],
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+            )
+            if proc.returncode == 0:
+                self.wifi_status_msg = f"Terhubung ke {ssid}"
+                self.wifi_ssid = ssid
+            else:
+                err = (proc.stderr or proc.stdout or "Gagal terhubung").strip().splitlines()
+                self.wifi_status_msg = f"Gagal: {err[-1][:46]}" if err else "Gagal terhubung"
+            self.scan_wifi_async(done_cb)
+            if done_cb:
+                GLib.idle_add(done_cb)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def set_volume(self, val: int):
+        """Mengatur volume output audio (0-100%)."""
+        val = max(0, min(100, int(val)))
+        self.vol = val
+        spawn_detached(
+            f"pactl set-sink-volume @DEFAULT_SINK@ {val}% 2>/dev/null "
+            f"|| amixer -q -D pulse sset Master {val}% 2>/dev/null"
+        )
+
+    def toggle_mute(self):
+        """Mengaktifkan/mematikan mode bisu (mute) pada audio utama."""
+        self.vol_mute = not self.vol_mute
+        spawn_detached(
+            "pactl set-sink-mute @DEFAULT_SINK@ toggle 2>/dev/null "
+            "|| amixer -q -D pulse sset Master toggle 2>/dev/null"
+        )
+
+    def toggle_wifi(self, done_cb=None):
+        """Menyalakan atau mematikan radio Wi-Fi melalui nmcli."""
+        target = "off" if self.wifi else "on"
+        self.wifi = not self.wifi
+        spawn_detached(f"nmcli radio wifi {target} 2>/dev/null")
+        if self.wifi:
+            GLib.timeout_add(1200, lambda: (self.scan_wifi_async(done_cb), False)[1])
+        else:
+            self.wifi_list = []
+            self.wifi_ssid = ""
+
+    def toggle_bt(self):
+        """Menyalakan atau mematikan adaptor Bluetooth melalui bluetoothctl."""
+        target = "off" if self.bt else "on"
+        self.bt = not self.bt
+        spawn_detached(f"bluetoothctl power {target} 2>/dev/null")
+
+
+# ============================================================
+# 4. STATE APLIKASI & FILE I/O
+# ============================================================
+class PockyState:
+    """Menyimpan seluruh state UI, preferensi, data pengguna, dan status modul."""
+
+    def __init__(self):
+        """Inisialisasi state awal dan memuat preferensi serta data lokal."""
+        self.theme = "mint"
+        self.position = "top"
+        self.auto_hide_fs = True
+        self.city_idx = 1
+        self.custom_loc = None
+        self.open = False
+
+        # Status modul ekosistem opsional & notifikasi pintar
+        self.menu_enabled = False
+        self.dock_enabled = False
+        self.module_notice = None
+
+        self.popover = None
+        self.wifi_target_ssid = ""
+        self.app_query = ""
+        self.all_apps = []
+
+        self.cur_w = float(DIM["idle_w"])
+        self.cur_h = float(DIM["idle_h"])
+        self.tgt_w = float(DIM["idle_w"])
+        self.tgt_h = float(DIM["idle_h"])
+
+        self.view_x = 0.0
+        self.view_y = 0.0
+        self.view_w = 0.0
+        self.view_h = 0.0
+        self.scroll_y = 0.0
+        self.scroll_tgt = 0.0
+        self.content_h = 0.0
+
+        self.mouse_x = 0.0
+        self.mouse_y = 0.0
+        self.mouse_in = False
+        self.hover_id = None
+        self.hitboxes = []
+
+        self.accessory = "kacamata"
+        self.blink_timer = 2.8
+        self.blink_phase = 0.0
+        self.poko_bounce = 0.0
+        self.poko_mood = "idle"
+        self.anim_t = 0.0
+        self.slime_prog = 0.0
+        self.slime_hover_active = False
+        self.slime_cmd = "xfce4-popup-whiskermenu || xfce4-appfinder &"
+
+        self.focus_mode = "focus"
+        self.focus_tot = 1500
+        self.focus_left = 1500
+        self.focus_run = False
+        self.focus_until = 0.0
+
+        self.water = 0
+        self.todos = []
+        self.quickcmd = []
+        self.notes = ""
+        self.shelf = []
+        self.cal_offset = 0
+
+        self.input_mode = None
+        self.input_buf = ""
+        self.input_selected = False
+        self._draft_loc = None
+
+        self.sys = SystemMonitor()
+        self.load_all()
+
+    def theme_colors(self):
+        """Mengembalikan palet warna RGB untuk tema yang sedang aktif."""
+        return THEMES.get(self.theme, THEMES["mint"])
+
+    def active_location(self):
+        """Mengembalikan lokasi aktif (kustom atau preset kota)."""
+        if self.custom_loc:
+            return self.custom_loc
+        return CITIES[max(0, min(len(CITIES) - 1, self.city_idx))]
+
+    def next_prayer(self):
+        """Menghitung waktu sholat berikutnya beserta sisa menitnya."""
+        loc = self.active_location()
+        now = datetime.now()
+        now_min = now.hour * 60.0 + now.minute + now.second / 60.0
+        times = compute_prayer(loc["lat"], loc["lon"], loc["tz"], now.year, now.month, now.day)
+        for p in times:
+            m = p["t"] * 60.0
+            if p["name"] != "Terbit" and m > now_min:
+                return p["name"], m - now_min, times
+        return "Subuh", times[0]["t"] * 60.0 + 1440.0 - now_min, times
+
+    def ensure_files(self):
+        """Memastikan direktori & berkas default cache/state sudah tersedia."""
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        if not TODOS_FILE.exists():
+            TODOS_FILE.write_text("Rapikan naskah & layout|0\nCek PockyRaa XFCE|0\nSeduh kopi|0\n", encoding="utf-8")
+        if not QUICK_FILE.exists():
+            QUICK_FILE.write_text(
+                "Terminal|x-terminal-emulator &\n"
+                "Files (Thunar)|thunar &\n"
+                "Web Browser|x-www-browser &\n"
+                "Text Editor|xed &\n"
+                "Task Manager|xfce4-taskmanager &\n"
+                "Settings|xfce4-settings-manager &\n",
+                encoding="utf-8",
+            )
+        if not NOTES_FILE.exists():
+            NOTES_FILE.write_text("Catatan cepat PockyRaa di Linux Mint XFCE.\n", encoding="utf-8")
+        if not SHELF_FILE.exists():
+            SHELF_FILE.write_text("", encoding="utf-8")
+        if not PREFS_FILE.exists():
+            self.save_prefs()
+
+    def save_prefs(self):
+        """Menyimpan seluruh preferensi pengguna dan status modul ke prefs.txt."""
+        PREFS_FILE.write_text(
+            f"theme={self.theme}\n"
+            f"position={self.position}\n"
+            f"autohide={1 if self.auto_hide_fs else 0}\n"
+            f"city={self.city_idx}\n"
+            f"water={self.water}\n"
+            f"accessory={self.accessory}\n"
+            f"slime_cmd={self.slime_cmd}\n"
+            f"menu_enabled={1 if self.menu_enabled else 0}\n"
+            f"dock_enabled={1 if self.dock_enabled else 0}\n",
+            encoding="utf-8",
+        )
+
+    def save_location(self):
+        """Menyimpan konfigurasi lokasi kustom ke location.txt."""
+        if not self.custom_loc:
+            if LOC_FILE.exists():
+                LOC_FILE.unlink()
+            return
+        loc = self.custom_loc
+        LOC_FILE.write_text(
+            f"name={loc.get('name', '')}\n"
+            f"kec={loc.get('kec', '')}\n"
+            f"kab={loc.get('kab', '')}\n"
+            f"lat={loc.get('lat', 0.0)}\n"
+            f"lon={loc.get('lon', 0.0)}\n"
+            f"tz={loc.get('tz', 7)}\n",
+            encoding="utf-8",
+        )
+
+    def load_location(self):
+        """Memuat konfigurasi lokasi kustom dari location.txt."""
+        if not LOC_FILE.exists():
+            self.custom_loc = None
+            return
+        loc = {"name": "", "kec": "-", "kab": "", "lat": 0.0, "lon": 0.0, "tz": 7}
+        for line in LOC_FILE.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k in ("name", "kec", "kab"):
+                    loc[k] = v
+                elif k in ("lat", "lon", "tz"):
+                    try:
+                        loc[k] = float(v)
+                    except ValueError:
+                        pass
+        self.custom_loc = loc if loc["name"] else None
+
+    def load_todos(self):
+        """Memuat daftar tugas dari todos.txt."""
+        items = []
+        if TODOS_FILE.exists():
+            for line in TODOS_FILE.read_text(encoding="utf-8").splitlines():
+                if "|" in line:
+                    txt, done = line.rsplit("|", 1)
+                    if txt.strip():
+                        items.append({"text": txt.strip(), "done": done.strip() == "1"})
+        return items
+
+    def save_todos(self):
+        """Menyimpan daftar tugas ke todos.txt."""
+        lines = [f"{item['text']}|{'1' if item['done'] else '0'}\n" for item in self.todos]
+        TODOS_FILE.write_text("".join(lines), encoding="utf-8")
+
+    def load_quickcmd(self):
+        """Memuat daftar Quick Commands dari quickcmd.txt."""
+        cmds = []
+        if QUICK_FILE.exists():
+            for line in QUICK_FILE.read_text(encoding="utf-8").splitlines():
+                if "|" in line:
+                    lbl, cmd = line.split("|", 1)
+                    if lbl.strip() and cmd.strip():
+                        cmds.append({"label": lbl.strip(), "cmd": cmd.strip()})
+        return cmds
+
+    def save_notes(self):
+        """Menyimpan isi catatan cepat ke notes.txt."""
+        NOTES_FILE.write_text(self.notes, encoding="utf-8")
+
+    def load_shelf(self):
+        """Memuat daftar path berkas di Rak Berkas dari shelf.txt."""
+        if not SHELF_FILE.exists():
+            return []
+        paths = []
+        for line in SHELF_FILE.read_text(encoding="utf-8").splitlines():
+            p = line.strip()
+            if p and Path(p).exists() and p not in paths:
+                paths.append(p)
+        return paths
+
+    def save_shelf(self):
+        """Menyimpan daftar path berkas Rak Berkas ke shelf.txt."""
+        SHELF_FILE.write_text("\n".join(self.shelf) + ("\n" if self.shelf else ""), encoding="utf-8")
+
+    def add_to_shelf(self, paths):
+        """Menambahkan berkas baru (maks 12) ke Rak Berkas."""
+        added = 0
+        for p in paths:
+            p_clean = p.strip()
+            if p_clean and Path(p_clean).exists() and p_clean not in self.shelf:
+                self.shelf.insert(0, p_clean)
+                added += 1
+        if added:
+            self.shelf = self.shelf[:12]
+            self.save_shelf()
+            self.trigger_poko_react("happy")
+
+    def load_all(self):
+        """Memuat preferensi, lokasi, tugas, perintah cepat, catatan, dan rak berkas."""
+        self.ensure_files()
+        if PREFS_FILE.exists():
+            for line in PREFS_FILE.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k, v = k.strip(), v.strip()
+                    if k == "theme" and v in THEMES:
+                        self.theme = v
+                    elif k == "position" and v in POSITIONS:
+                        self.position = v
+                    elif k == "autohide":
+                        self.auto_hide_fs = (v == "1")
+                    elif k == "city":
+                        try:
+                            idx = int(v)
+                            if 0 <= idx < len(CITIES):
+                                self.city_idx = idx
+                        except ValueError:
+                            pass
+                    elif k == "water":
+                        try:
+                            self.water = max(0, min(8, int(v)))
+                        except ValueError:
+                            pass
+                    elif k == "accessory" and v in ACCESSORIES:
+                        self.accessory = v
+                    elif k == "slime_cmd" and v:
+                        self.slime_cmd = v
+                    elif k == "menu_enabled":
+                        self.menu_enabled = (v == "1")
+                    elif k == "dock_enabled":
+                        self.dock_enabled = (v == "1")
+        self.load_location()
+        self.todos = self.load_todos()
+        self.quickcmd = self.load_quickcmd()
+        self.notes = NOTES_FILE.read_text(encoding="utf-8") if NOTES_FILE.exists() else ""
+        self.shelf = self.load_shelf()
+
+    def set_open(self, is_open: bool):
+        """Mengubah state jendela antara mode kapsul (idle) dan panel penuh (open)."""
+        self.open = bool(is_open)
+        if self.open:
+            self.slime_hover_active = False
+            self.slime_prog = 0.0
+            self.tgt_w = float(DIM["open_w"])
+            self.tgt_h = float(DIM["open_h"])
+            self.scroll_y = 0.0
+            self.scroll_tgt = 0.0
+        else:
+            self.popover = None
+            self.input_mode = None
+            self.input_buf = ""
+            self.input_selected = False
+            self.tgt_w = float(DIM["idle_w"])
+            self.tgt_h = float(DIM["idle_h"])
+
+    def trigger_poko_react(self, mood: str = "happy"):
+        """Memicu animasi pantul dan ekspresi singkat pada maskot Poko."""
+        self.poko_bounce = 1.0
+        self.poko_mood = mood
+
+
+# ============================================================
+# 5. HELPER CAIRO, IKON KECIL & GAMBAR MASKOT POKO
+# ============================================================
+def set_color(cr: cairo.Context, rgb, alpha: float = 1.0):
+    """Mengatur warna sumber Cairo dari tuple RGB dan nilai alpha."""
+    cr.set_source_rgba(rgb[0], rgb[1], rgb[2], alpha)
+
+
+def rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float):
+    """Membentuk path persegi panjang dengan sudut membulat di keempat sisi."""
+    if w <= 0 or h <= 0:
+        return
+    r = min(r, w / 2.0, h / 2.0)
+    if r < 0.5:
+        cr.rectangle(x, y, w, h)
+        return
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2.0, 0.0)
+    cr.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
+    cr.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    cr.close_path()
+
+
+def rounded_rect_bottom(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float):
+    """Membentuk path persegi sudut bawah membulat, sisi atas rata (mode notch)."""
+    if w <= 0 or h <= 0:
+        return
+    r = min(r, w / 2.0, h)
+    if r < 0.5:
+        cr.rectangle(x, y, w, h)
+        return
+    cr.new_sub_path()
+    cr.move_to(x, y)
+    cr.line_to(x + w, y)
+    cr.line_to(x + w, y + h - r)
+    cr.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
+    cr.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
+    cr.line_to(x, y)
+    cr.close_path()
+
+
+def stroke_notch_border(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float):
+    """Menggambar garis tepi mode notch (kiri, bawah, kanan; sisi atas terbuka)."""
+    r = min(r, w / 2.0, h)
+    cr.new_sub_path()
+    cr.move_to(x, y)
+    cr.line_to(x, y + h - r)
+    cr.arc_negative(x + r, y + h - r, r, math.pi, math.pi / 2.0)
+    cr.line_to(x + w - r, y + h)
+    cr.arc_negative(x + w - r, y + h - r, r, math.pi / 2.0, 0.0)
+    cr.line_to(x + w, y)
+    cr.stroke()
+
+
+def draw_text(cr: cairo.Context, text: str, x: float, y: float, size: float = 12,
+              color=(1, 1, 1), alpha: float = 1.0, bold: bool = False,
+              italic: bool = False, align: str = "left"):
+    """Menggambar teks Cairo dengan dukungan rata kiri/tengah/kanan dan mengembalikan lebarnya."""
+    slant = cairo.FONT_SLANT_ITALIC if italic else cairo.FONT_SLANT_NORMAL
+    weight = cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL
+    cr.select_font_face(FONT_FAMILY, slant, weight)
+    cr.set_font_size(size)
+    ext = cr.text_extents(str(text))
+    if align == "center":
+        x = x - ext.width / 2.0
+    elif align == "right":
+        x = x - ext.width
+    set_color(cr, color, alpha)
+    cr.move_to(x, y)
+    cr.show_text(str(text))
+    return ext.width
+
+
+def text_width(cr: cairo.Context, text: str, size: float = 12, bold: bool = False, italic: bool = False) -> float:
+    """Menghitung lebar piksel suatu teks pada ukuran dan gaya font tertentu."""
+    slant = cairo.FONT_SLANT_ITALIC if italic else cairo.FONT_SLANT_NORMAL
+    weight = cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL
+    cr.select_font_face(FONT_FAMILY, slant, weight)
+    cr.set_font_size(size)
+    return cr.text_extents(str(text)).width
+
+
+def draw_wifi_icon(cr: cairo.Context, cx: float, cy: float, size: float, active: bool, t: dict):
+    """Menggambar ikon Wi-Fi vektor simetris dengan titik fokal di bagian bawah."""
+    cr.save()
+    cr.translate(cx, cy)
+    col = t["ac"] if active else t["tx3"]
+    alpha = 0.95 if active else 0.45
+    set_color(cr, col, alpha)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    cr.set_line_width(max(1.2, size * 0.13))
+
+    fy = size * 0.30
+    dot_r = max(1.2, size * 0.085)
+    a0 = math.radians(225)
+    a1 = math.radians(315)
+
+    for rad in (size * 0.34, size * 0.64):
+        cr.new_sub_path()
+        cr.arc(0, fy, rad, a0, a1)
+        cr.stroke()
+
+    cr.arc(0, fy, dot_r, 0, 2 * math.pi)
+    cr.fill()
+    cr.restore()
+
+
+def draw_battery_icon(cr: cairo.Context, x: float, cy: float, w: float, h: float, bat_str: str, t: dict):
+    """Menggambar ikon baterai vektor lengkap dengan indikator level pengisian."""
+    cr.save()
+    y = cy - h / 2.0
+    is_ac = (bat_str == "AC")
+    try:
+        pct = 100 if is_ac else max(0, min(100, int(bat_str)))
+    except ValueError:
+        pct = 100
+
+    rounded_rect(cr, x, y, w, h, 2.2)
+    set_color(cr, t["tx2"], 0.78)
+    cr.set_line_width(1.2)
+    cr.stroke()
+
+    rounded_rect(cr, x + w + 1.0, cy - h * 0.22, 1.8, h * 0.44, 0.8)
+    set_color(cr, t["tx2"], 0.78)
+    cr.fill()
+
+    fill_max = max(1.0, w - 3.2)
+    fill_w = fill_max * (pct / 100.0)
+    fill_col = t["warn"] if (not is_ac and pct <= 20) else t["ac"]
+    if fill_w > 0.5:
+        rounded_rect(cr, x + 1.6, y + 1.6, fill_w, h - 3.2, 1.0)
+        set_color(cr, fill_col, 0.92)
+        cr.fill()
+    cr.restore()
+
+
+def draw_macos_menu_icon(cr: cairo.Context, cx: float, cy: float, size: float, color, alpha: float = 1.0):
+    """Menggambar ikon menu grid 2x2 bergaya macOS."""
+    cr.save()
+    cr.translate(cx, cy)
+    half = size * 0.44
+    box = size * 0.36
+    r = box * 0.26
+    set_color(cr, color, alpha)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            bx = -box if sx < 0 else (half - box)
+            by = -box if sy < 0 else (half - box)
+            offset = (half - box) * 0.5
+            rounded_rect(cr, bx + (offset if sx < 0 else -offset), by + (offset if sy < 0 else -offset), box, box, r)
+            cr.fill()
+    cr.restore()
+
+
+def draw_poko(cr: cairo.Context, state: PockyState, cx: float, cy: float, size: float):
+    """Menggambar maskot Poko dengan mata mengikuti kursor, animasi kedip, dan aksesori."""
+    t = state.theme_colors()
+    s = size / 100.0
+    acc = "headset" if (state.sys.media_status == "Playing" and state.accessory == "none") else state.accessory
+
+    music_bob = abs(math.sin(state.anim_t * 5.5)) * 3.0 * s if state.sys.media_status == "Playing" else 0.0
+    bounce_offset = -math.sin(state.poko_bounce * math.pi) * 10.0 * s - music_bob
+    sway_angle = (
+        math.sin(state.anim_t * 2.4) * 0.035
+        + math.sin(state.poko_bounce * math.pi * 2.0) * 0.08
+        + (math.sin(state.anim_t * 5.5) * 0.05 if state.sys.media_status == "Playing" else 0.0)
+    )
+    cy = cy + bounce_offset
+
+    cr.save()
+    cr.translate(cx, cy)
+    cr.rotate(sway_angle)
+
+    # Badan & telinga
+    bw, bh = 70.0 * s, 60.0 * s
+    bx, by = -bw / 2.0, -bh / 2.0 + 6.0 * s
+    rounded_rect(cr, bx, by, bw, bh, 22.0 * s)
+    set_color(cr, t["ac"])
+    cr.fill()
+
+    for side in (-1.0, 1.0):
+        ex = side * 18.0 * s
+        ey = by + 4.0 * s
+        cr.arc(ex, ey, 8.0 * s, 0.0, 2.0 * math.pi)
+        set_color(cr, t["ac"])
+        cr.fill()
+        cr.arc(ex, ey + 1.0 * s, 4.0 * s, 0.0, 2.0 * math.pi)
+        set_color(cr, t["sf2"])
+        cr.fill()
+
+    # Pelacakan kursor untuk pupil mata
+    ox, oy = 0.0, 0.0
+    if state.mouse_in:
+        dx = state.mouse_x - cx
+        dy = state.mouse_y - cy
+        dist = math.hypot(dx, dy) + 1e-4
+        k = min(dist / (75.0 * s), 1.0) * 3.0 * s
+        ox = (dx / dist) * k
+        oy = (dy / dist) * k
+
+    eye_w = 9.0 * s
+    eye_h = max(1.5 * s, 16.0 * s * (1.0 - 0.88 * state.blink_phase))
+    eye_gap = 13.0 * s
+    eye_y = -eye_h / 2.0 - 2.0 * s
+
+    for side in (-1.0, 1.0):
+        ex = (side * eye_gap - (eye_w if side < 0 else 0.0)) + ox
+        rounded_rect(cr, ex, eye_y + oy, eye_w, eye_h, eye_w / 2.0)
+        set_color(cr, t["bg"])
+        cr.fill()
+        if eye_h > 5.0 * s:
+            cr.arc(ex + eye_w * 0.65, eye_y + oy + eye_h * 0.3, 1.7 * s, 0.0, 2.0 * math.pi)
+            set_color(cr, t["tx"], 0.85)
+            cr.fill()
+
+    # Pipi
+    for side in (-1.0, 1.0):
+        cr.arc(side * 22.0 * s, 6.0 * s, 3.2 * s, 0.0, 2.0 * math.pi)
+        set_color(cr, t["sf2"])
+        cr.fill()
+
+    # Mulut sesuai mood
+    cr.set_line_width(2.0 * s)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    set_color(cr, t["bg"])
+    if state.poko_mood == "happy" or state.poko_bounce > 0.25:
+        cr.arc(0.0, 5.0 * s, 8.5 * s, 0.1 * math.pi, 0.9 * math.pi)
+        cr.stroke()
+    elif state.focus_run:
+        cr.move_to(-5.0 * s, 9.0 * s)
+        cr.line_to(5.0 * s, 9.0 * s)
+        cr.stroke()
+    else:
+        cr.arc(0.0, 8.0 * s, 7.0 * s, 0.15 * math.pi, 0.85 * math.pi)
+        cr.stroke()
+
+    # Aksesori
+    if acc == "kopiah":
+        kp_w, kp_h = 78.0 * s, 16.0 * s
+        kp_x, kp_y = -kp_w / 2.0, by - 6.0 * s
+        rounded_rect(cr, kp_x, kp_y, kp_w, kp_h, 8.0 * s)
+        set_color(cr, (0.97, 0.97, 0.95))
+        cr.fill()
+        cr.set_line_width(2.0 * s)
+        set_color(cr, (0.82, 0.82, 0.80))
+        cr.move_to(kp_x, kp_y + kp_h)
+        cr.line_to(kp_x + kp_w, kp_y + kp_h)
+        cr.stroke()
+    elif acc == "headset":
+        cr.set_line_width(4.0 * s)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        set_color(cr, t["tx2"])
+        cr.arc(0.0, by + 6.0 * s, 34.0 * s, math.pi * 1.05, math.pi * 1.95)
+        cr.stroke()
+        for side in (-1.0, 1.0):
+            cup_x = -38.0 * s if side < 0 else 26.0 * s
+            rounded_rect(cr, cup_x, -8.0 * s, 12.0 * s, 18.0 * s, 4.0 * s)
+            set_color(cr, t["ac"])
+            cr.fill()
+        cr.set_line_width(2.0 * s)
+        set_color(cr, t["tx2"])
+        cr.move_to(32.0 * s, 8.0 * s)
+        cr.line_to(40.0 * s, 18.0 * s)
+        cr.stroke()
+        cr.arc(40.0 * s, 18.0 * s, 2.5 * s, 0.0, 2.0 * math.pi)
+        set_color(cr, t["tx3"])
+        cr.fill()
+    elif acc == "kacamata":
+        cr.set_line_width(2.0 * s)
+        set_color(cr, t["tx2"])
+        cr.arc(-14.0 * s, -2.0 * s, 11.0 * s, 0.0, 2.0 * math.pi)
+        cr.stroke()
+        cr.arc(14.0 * s, -2.0 * s, 11.0 * s, 0.0, 2.0 * math.pi)
+        cr.stroke()
+        cr.move_to(-3.0 * s, -2.0 * s)
+        cr.line_to(3.0 * s, -2.0 * s)
+        cr.move_to(-25.0 * s, -2.0 * s)
+        cr.line_to(-34.0 * s, -4.0 * s)
+        cr.move_to(25.0 * s, -2.0 * s)
+        cr.line_to(34.0 * s, -4.0 * s)
+        cr.stroke()
+    elif acc == "pita":
+        px, py = -18.0 * s, by - 2.0 * s
+        set_color(cr, t["warn"])
+        cr.move_to(px, py)
+        cr.line_to(px - 14.0 * s, py - 8.0 * s)
+        cr.line_to(px - 14.0 * s, py + 8.0 * s)
+        cr.close_path()
+        cr.fill()
+        cr.move_to(px, py)
+        cr.line_to(px + 14.0 * s, py - 8.0 * s)
+        cr.line_to(px + 14.0 * s, py + 8.0 * s)
+        cr.close_path()
+        cr.fill()
+        cr.arc(px, py, 4.0 * s, 0.0, 2.0 * math.pi)
+        cr.fill()
+    elif acc == "kupluk":
+        kp_w, kp_h = 80.0 * s, 26.0 * s
+        kp_x, kp_y = -kp_w / 2.0, by - 12.0 * s
+        cr.save()
+        rounded_rect(cr, kp_x, kp_y, kp_w, kp_h, 14.0 * s)
+        cr.clip()
+        set_color(cr, t["ac"])
+        cr.rectangle(kp_x, kp_y, kp_w, kp_h)
+        cr.fill()
+        cr.restore()
+        rounded_rect(cr, kp_x, kp_y + kp_h - 6.0 * s, kp_w, 8.0 * s, 3.0 * s)
+        set_color(cr, t["sf2"])
+        cr.fill()
+        cr.arc(0.0, kp_y - 2.0 * s, 5.0 * s, 0.0, 2.0 * math.pi)
+        set_color(cr, t["tx"])
+        cr.fill()
+
+    cr.restore()
+
+
+# ============================================================
+# 6. JENDELA DYNAMIC ISLAND GTK 3
+# ============================================================
+class PockyRaaIsland(Gtk.Window):
+    """Jendela utama Dynamic Island PockyRaa berbasis GTK 3 + Cairo."""
+
+    # ----------------------------------------------------------
+    # 6A. Inisialisasi & Pengelolaan Geometri Jendela
+    # ----------------------------------------------------------
+    def __init__(self):
+        """Inisialisasi jendela transparan, sinyal GTK, drag-and-drop, dan loop animasi."""
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.state = PockyState()
+
+        self.set_title("PockyRaa")
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.stick()
+        self.set_app_paintable(True)
+        self.set_can_focus(True)
+        self.add_events(
+            Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            | Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.SCROLL_MASK
+            | Gdk.EventMask.KEY_PRESS_MASK
+        )
+
+        self.drag_dest_set(Gtk.DestDefaults.ALL, [], Gdk.DragAction.COPY)
+        self.drag_dest_add_uri_targets()
+        self.drag_dest_add_text_targets()
+        self.connect("drag-data-received", self.on_drag_data_received)
+
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+
+        self.win_w = DIM["idle_w"] + DIM["slime_pad_l"]
+        self.win_h = DIM["idle_h"] + DIM["edge_gap"] + 16
+        self.set_default_size(self.win_w, self.win_h)
+        self.resize(self.win_w, self.win_h)
+        self._apply_window_position()
+
+        self.connect("draw", self.on_draw)
+        self.connect("motion-notify-event", self.on_motion)
+        self.connect("leave-notify-event", self.on_leave)
+        self.connect("button-press-event", self.on_button_press)
+        self.connect("scroll-event", self.on_scroll)
+        self.connect("key-press-event", self.on_key_press)
+        self.connect("realize", self.on_realize)
+
+        self._last_tick = time.monotonic()
+        self._last_region = None
+        self._last_fs_check = 0.0
+        self._hidden_by_fs = False
+        self._tick_source_id = GLib.timeout_add(33, self.on_tick)
+
+    def _wake_loop(self):
+        """Membangunkan loop animasi ke mode responsif (33ms / ~30 FPS)."""
+        if self._tick_source_id:
+            GLib.source_remove(self._tick_source_id)
+            self._tick_source_id = 0
+        self._tick_source_id = GLib.timeout_add(33, self.on_tick)
+
+    def _apply_window_position(self):
+        """Memindahkan jendela ke posisi atas/kiri/kanan/notch sesuai preferensi."""
+        screen = self.get_screen()
+        sw = screen.get_width()
+        pos = self.state.position
+        if pos == "left":
+            self.move(DIM["edge_gap"], 0)
+        elif pos == "right":
+            self.move(max(0, sw - self.win_w - DIM["edge_gap"]), 0)
+        else:
+            s = self.state
+            settled_idle = not s.open and abs(s.cur_w - DIM["idle_w"]) < 1.0
+            offset = DIM["slime_pad_l"] // 2 if settled_idle else 0
+            self.move(max(0, (sw - self.win_w) // 2 - offset), 0)
+
+    def _sync_window_geometry(self):
+        """Menyesuaikan ukuran jendela GTK dengan ukuran animasi kapsul saat ini."""
+        s = self.state
+        settled_idle = (
+            not s.open
+            and abs(s.cur_w - DIM["idle_w"]) < 1.0
+            and abs(s.cur_h - DIM["idle_h"]) < 1.0
+        )
+        if s.position == "notch":
+            if settled_idle:
+                target_w = DIM["idle_w"] + DIM["slime_pad_l"]
+                target_h = DIM["idle_h"] + 4
+            else:
+                target_w = DIM["open_w"]
+                target_h = DIM["open_h"] + 4
+        else:
+            if settled_idle:
+                target_w = DIM["idle_w"] + DIM["slime_pad_l"]
+                target_h = DIM["idle_h"] + DIM["edge_gap"] + 16
+            else:
+                target_w = DIM["open_w"]
+                target_h = DIM["open_h"] + DIM["edge_gap"] + 20
+
+        if (target_w, target_h) != (self.win_w, self.win_h):
+            self.win_w = target_w
+            self.win_h = target_h
+            self.resize(self.win_w, self.win_h)
+            self._apply_window_position()
+            self._update_input_region(force=True)
+
+    def _check_fullscreen_autohide(self):
+        """Menyembunyikan pulau otomatis ketika jendela lain sedang fullscreen."""
+        if not self.state.auto_hide_fs or self.state.open:
+            if self._hidden_by_fs:
+                self._hidden_by_fs = False
+                self.set_opacity(1.0)
+            return
+        screen = self.get_screen()
+        active_win = screen.get_active_window()
+        is_fs = False
+        if active_win is not None and active_win != self.get_window():
+            try:
+                st = active_win.get_state()
+                is_fs = bool(st & Gdk.WindowState.FULLSCREEN)
+            except Exception:
+                is_fs = False
+        if is_fs and not self._hidden_by_fs:
+            self._hidden_by_fs = True
+            self.set_opacity(0.0)
+            self._update_input_region(force=True)
+        elif not is_fs and self._hidden_by_fs:
+            self._hidden_by_fs = False
+            self.set_opacity(1.0)
+            self._update_input_region(force=True)
+
+    def _card_rect(self):
+        """Menghitung koordinat (x, y, w, h) kartu utama di dalam jendela GTK."""
+        card_w = self.state.cur_w
+        card_h = self.state.cur_h
+        pos = self.state.position
+        settled_idle = not self.state.open and self.win_w == DIM["idle_w"] + DIM["slime_pad_l"]
+        if settled_idle:
+            card_x = float(DIM["slime_pad_l"])
+        elif pos == "left":
+            card_x = 0.0
+        elif pos == "right":
+            card_x = float(self.win_w - card_w)
+        else:
+            card_x = (self.win_w - card_w) / 2.0
+        card_y = 0.0 if pos == "notch" else float(DIM["edge_gap"])
+        return card_x, card_y, card_w, card_h
+
+    def _update_input_region(self, force: bool = False):
+        """Membatasi area klik/input X11 agar area transparan bisa diklik tembus."""
+        gdk_win = self.get_window()
+        if gdk_win is None:
+            return
+        if self._hidden_by_fs:
+            region = cairo.Region(cairo.RectangleInt(0, 0, 1, 1))
+            gdk_win.input_shape_combine_region(region, 0, 0)
+            self._last_region = (0, 0, 1, 1)
+            return
+
+        cx, cy, cw, ch = self._card_rect()
+        if self.state.open:
+            rect = (0, 0, self.win_w, self.win_h)
+        elif self.state.menu_enabled and self.state.slime_prog > 0.08:
+            ext_x = max(0, int(math.floor(cx - 56)))
+            rect = (
+                ext_x,
+                max(0, int(math.floor(cy))),
+                max(1, int(math.ceil(cx + cw - ext_x))),
+                max(1, int(math.ceil(ch))),
+            )
+        else:
+            rect = (
+                max(0, int(math.floor(cx))),
+                max(0, int(math.floor(cy))),
+                max(1, int(math.ceil(cw))),
+                max(1, int(math.ceil(ch))),
+            )
+
+        if not force and rect == self._last_region:
+            return
+        self._last_region = rect
+        region = cairo.Region(cairo.RectangleInt(*rect))
+        gdk_win.input_shape_combine_region(region, 0, 0)
+
+    def _add_hitbox(self, x: float, y: float, w: float, h: float, cb, hb_id: str,
+                    layer: str = "scroll", right_cb=None):
+        """Mendaftarkan area klik interaktif (hitbox) pada layer tertentu."""
+        self.state.hitboxes.append({
+            "x": x,
+            "y": y,
+            "w": w,
+            "h": h,
+            "cb": cb,
+            "right_cb": right_cb,
+            "id": hb_id,
+            "layer": layer,
+        })
+
+    def _hit_test(self, px: float, py: float, layer: str):
+        """Mencari hitbox teratas yang mencakup koordinat (px, py) pada layer."""
+        for hb in reversed(self.state.hitboxes):
+            if hb["layer"] != layer:
+                continue
+            if hb["x"] <= px <= hb["x"] + hb["w"] and hb["y"] <= py <= hb["y"] + hb["h"]:
+                return hb
+        return None
+
+    # ----------------------------------------------------------
+    # 6B. Integrasi Modul Ekosistem (Smart Toggle) & Dialog
+    # ----------------------------------------------------------
+    def set_module_enabled(self, module_key: str, enabled: bool):
+        """Smart toggle untuk mengaktifkan/menonaktifkan modul Menu atau Dock."""
+        s = self.state
+        spec = MODULE_SPECS[module_key]
+        if not enabled:
+            setattr(s, f"{module_key}_enabled", False)
+            if module_key == "menu":
+                s.slime_hover_active = False
+                s.slime_prog = 0.0
+            elif module_key == "dock":
+                spawn_detached("pkill -f 'pockyraa[_-]dock\\.py' 2>/dev/null || true")
+            s.save_prefs()
+            return
+
+        mod_path = resolve_module_path(module_key)
+        if mod_path is None:
+            setattr(s, f"{module_key}_enabled", False)
+            s.save_prefs()
+            s.module_notice = {
+                "key": module_key,
+                "title": f"{spec['label']} belum terdeteksi",
+                "msg": (
+                    "materialnya belum ada nih, Boss. unduh/install dulu gih! "
+                    "dan pastiin file nya ada di direktori yang benar ya!"
+                ),
+                "guide": resolve_module_guide(module_key),
+                "until": time.monotonic() + 18.0,
+            }
+            s.trigger_poko_react("idle")
+            self._wake_loop()
+            return
+
+        setattr(s, f"{module_key}_enabled", True)
+        s.module_notice = None
+        s.save_prefs()
+        s.trigger_poko_react("happy")
+        if module_key == "dock":
+            spawn_detached(f"{shlex.quote(sys.executable)} {shlex.quote(str(mod_path))} &")
+
+    def _open_slime_cmd_editor(self):
+        """Membuka dialog GTK ringan untuk mengubah perintah klik kiri tombol slime."""
+        s = self.state
+        dlg = Gtk.Dialog(
+            title="Edit Perintah Tombol Menu",
+            transient_for=self,
+            flags=Gtk.DialogFlags.MODAL | Gtk.DialogFlags.DESTROY_WITH_PARENT,
+        )
+        dlg.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_SAVE, Gtk.ResponseType.OK,
+        )
+        dlg.set_default_size(400, 120)
+        box = dlg.get_content_area()
+        box.set_spacing(8)
+        box.set_margin_start(14)
+        box.set_margin_end(14)
+        box.set_margin_top(12)
+        box.set_margin_bottom(8)
+
+        lbl = Gtk.Label(label="Perintah shell saat tombol ikon menu diklik kiri:")
+        lbl.set_xalign(0.0)
+        entry = Gtk.Entry()
+        entry.set_text(s.slime_cmd)
+        entry.set_activates_default(True)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+
+        box.pack_start(lbl, False, False, 0)
+        box.pack_start(entry, False, False, 0)
+        dlg.show_all()
+
+        resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            new_cmd = entry.get_text().strip()
+            if new_cmd:
+                s.slime_cmd = new_cmd
+                s.save_prefs()
+                s.trigger_poko_react("happy")
+        dlg.destroy()
+        self._wake_loop()
+
+    def _copy_to_clipboard(self, text: str):
+        """Menyalin teks ke clipboard sistem."""
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(text, -1)
+        cb.store()
+
+    def _paste_from_clipboard(self, primary: bool = False):
+        """Menempelkan teks dari clipboard (atau primary selection) ke buffer input."""
+        s = self.state
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_PRIMARY if primary else Gdk.SELECTION_CLIPBOARD)
+        txt = cb.get_text() or ""
+        if txt:
+            s.input_buf += txt.replace("\n", " " if s.input_mode != "notes" else "\n")
+
+    def _start_location_wizard(self):
+        """Memulai wizard 6 langkah untuk mengubah lokasi jadwal sholat."""
+        s = self.state
+        cur = s.active_location()
+        s._draft_loc = {
+            "name": cur.get("name", ""),
+            "kec": cur.get("kec", "-"),
+            "kab": cur.get("kab", ""),
+            "lat": cur.get("lat", -6.20),
+            "lon": cur.get("lon", 106.85),
+            "tz": cur.get("tz", 7),
+        }
+        s.input_mode = "loc_name"
+        s.input_buf = s._draft_loc["name"]
+        s.input_selected = True
+        self.grab_focus()
+
+    def _commit_input(self):
+        """Menyimpan atau memproses isi buffer sesuai `input_mode` saat Enter ditekan."""
+        s = self.state
+        mode = s.input_mode
+        buf = s.input_buf.strip()
+
+        if mode == "notes":
+            s.notes = s.input_buf
+            s.save_notes()
+            s.input_mode = None
+            s.input_buf = ""
+            s.trigger_poko_react("happy")
+        elif mode == "todo_add":
+            if buf:
+                s.todos.append({"text": buf, "done": False})
+                s.save_todos()
+                s.trigger_poko_react("happy")
+            s.input_mode = None
+            s.input_buf = ""
+        elif mode == "wifi_pass":
+            ssid = s.wifi_target_ssid
+            password = s.input_buf
+            s.input_mode = None
+            s.input_buf = ""
+            s.sys.connect_wifi_async(ssid, password, self.queue_draw)
+        elif mode == "app_search":
+            ql = buf.lower()
+            if s.all_apps:
+                if ql:
+                    filtered = [a for a in s.all_apps if ql in a["name"].lower() or ql in a["cat"].lower()]
+                else:
+                    filtered = s.all_apps
+                if filtered:
+                    spawn_detached(filtered[0]["exec"])
+                    s.set_open(False)
+        elif mode and mode.startswith("loc_"):
+            d = s._draft_loc or {}
+            if mode == "loc_name":
+                if not buf:
+                    return
+                d["name"] = buf
+                s.input_mode = "loc_kec"
+                s.input_buf = d.get("kec", "-") if d.get("kec", "-") != "-" else ""
+            elif mode == "loc_kec":
+                d["kec"] = buf or "-"
+                s.input_mode = "loc_kab"
+                s.input_buf = d.get("kab", "")
+            elif mode == "loc_kab":
+                d["kab"] = buf
+                s.input_mode = "loc_lat"
+                s.input_buf = str(d.get("lat", -6.20))
+            elif mode == "loc_lat":
+                try:
+                    d["lat"] = float(buf)
+                except ValueError:
+                    return
+                s.input_mode = "loc_lon"
+                s.input_buf = str(d.get("lon", 106.85))
+            elif mode == "loc_lon":
+                try:
+                    d["lon"] = float(buf)
+                except ValueError:
+                    return
+                s.input_mode = "loc_tz"
+                s.input_buf = str(d.get("tz", 7))
+            elif mode == "loc_tz":
+                try:
+                    d["tz"] = float(buf)
+                except ValueError:
+                    return
+                s.custom_loc = d
+                s.save_location()
+                s.input_mode = None
+                s.input_buf = ""
+                s._draft_loc = None
+                s.trigger_poko_react("happy")
+            s.input_selected = True
+            return
+
+        s.input_selected = False
+
+    # ----------------------------------------------------------
+    # 6C. Loop Animasi & Render Komponen UI
+    # ----------------------------------------------------------
+    def on_tick(self):
+        """Loop timer utama untuk animasi, hitung mundur fokus, dan kedip Poko."""
+        now_m = time.monotonic()
+        dt = min(0.5, max(0.01, now_m - self._last_tick))
+        self._last_tick = now_m
+        s = self.state
+        s.anim_t += dt
+
+        if now_m - self._last_fs_check > 1.0:
+            self._last_fs_check = now_m
+            self._check_fullscreen_autohide()
+
+        # Kedaluwarsa toast notifikasi modul
+        if s.module_notice and now_m >= s.module_notice["until"]:
+            s.module_notice = None
+
+        if s.focus_run:
+            now_epoch = time.time()
+            if now_epoch >= s.focus_until:
+                s.focus_mode = "break" if s.focus_mode == "focus" else "focus"
+                s.focus_tot = 1500 if s.focus_mode == "focus" else 300
+                s.focus_left = s.focus_tot
+                s.focus_run = False
+                s.trigger_poko_react("happy")
+            else:
+                s.focus_left = max(0, int(round(s.focus_until - now_epoch)))
+
+        if s.blink_timer <= 0.0:
+            s.blink_timer = random.uniform(2.4, 5.2)
+            s.blink_phase = 0.0
+        else:
+            s.blink_timer -= dt
+            if s.blink_timer < 0.16:
+                s.blink_phase = 1.0 - max(0.0, s.blink_timer / 0.16)
+            else:
+                s.blink_phase = 0.0
+
+        if s.poko_bounce > 0.0:
+            s.poko_bounce = max(0.0, s.poko_bounce - dt * 2.2)
+            if s.poko_bounce == 0.0:
+                s.poko_mood = "idle"
+
+        slime_tgt = 1.0 if (not s.open and s.menu_enabled and s.slime_hover_active) else 0.0
+        lerp_sl = 1.0 - math.exp(-16.0 * dt)
+        s.slime_prog += (slime_tgt - s.slime_prog) * lerp_sl
+        if abs(slime_tgt - s.slime_prog) < 0.005:
+            s.slime_prog = slime_tgt
+
+        lerp_sz = 1.0 - math.exp(-15.0 * dt)
+        s.cur_w += (s.tgt_w - s.cur_w) * lerp_sz
+        s.cur_h += (s.tgt_h - s.cur_h) * lerp_sz
+
+        lerp_sc = 1.0 - math.exp(-18.0 * dt)
+        s.scroll_y += (s.scroll_tgt - s.scroll_y) * lerp_sc
+
+        self._sync_window_geometry()
+        self._update_input_region()
+        self.queue_draw()
+
+        animating = (
+            s.open
+            or s.poko_bounce > 0.0
+            or s.blink_phase > 0.0
+            or s.sys.media_status == "Playing"
+            or abs(s.tgt_w - s.cur_w) > 0.5
+            or abs(s.tgt_h - s.cur_h) > 0.5
+            or abs(slime_tgt - s.slime_prog) > 0.005
+            or s.slime_prog > 0.01
+            or s.module_notice is not None
+        )
+        next_ms = 33 if animating else 500
+        self._tick_source_id = GLib.timeout_add(next_ms, self.on_tick)
+        return False
+
+    def _section_header(self, cr: cairo.Context, y: float, w: float, title: str,
+                        right_label: str = None, right_cb=None, hb_id: str = ""):
+        """Menggambar header tiap bagian beserta tombol aksi opsional di kanan."""
+        t = self.state.theme_colors()
+        draw_text(cr, title, 18, y + 20, size=11, bold=True, color=t["tx2"])
+        set_color(cr, t["ln"], 0.6)
+        cr.set_line_width(1.2)
+        cr.move_to(18, y + 28)
+        cr.line_to(44, y + 28)
+        cr.stroke()
+
+        if right_label and right_cb:
+            rw = text_width(cr, right_label, size=10, bold=True) + 20
+            bx = w - 18 - rw
+            by = y + 8
+            bh = 24
+            is_hov = (self.state.hover_id == hb_id)
+            rounded_rect(cr, bx, by, rw, bh, 12)
+            set_color(cr, t["ac"] if is_hov else t["sf2"])
+            cr.fill()
+            draw_text(
+                cr, right_label, bx + rw / 2.0, by + 16,
+                size=10, bold=True, color=t["onac"] if is_hov else t["tx"], align="center"
+            )
+            self._add_hitbox(bx, by, rw, bh, right_cb, hb_id, layer="scroll")
+
+    def _draw_slime_menu_arm(self, cr: cairo.Context, cx: float, cy: float, ch: float):
+        """Menggambar tangan slime + tombol menu bulat (aktif hanya jika menu_enabled)."""
+        s = self.state
+        if not s.menu_enabled or s.slime_prog <= 0.01:
+            return
+        t = s.theme_colors()
+        p = s.slime_prog
+        mid_y = cy + ch / 2.0
+        btn_r = 16.0
+        reach = 30.0 * p
+        btn_cx = cx - reach
+        btn_cy = mid_y
+        is_hov = (s.hover_id == "idle:slime_btn")
+
+        cr.save()
+        neck_top = mid_y - (13.0 - 6.0 * p)
+        neck_bot = mid_y + (13.0 - 6.0 * p)
+        cr.move_to(cx + 8, neck_top)
+        cr.curve_to(cx - reach * 0.35, mid_y - 4.5,
+                    btn_cx + btn_r * 0.4, btn_cy - btn_r * 0.95,
+                    btn_cx, btn_cy - btn_r * p)
+        cr.line_to(btn_cx, btn_cy + btn_r * p)
+        cr.curve_to(btn_cx + btn_r * 0.4, btn_cy + btn_r * 0.95,
+                    cx - reach * 0.35, mid_y + 4.5,
+                    cx + 8, neck_bot)
+        cr.close_path()
+        set_color(cr, t["bg"], 0.97)
+        cr.fill()
+
+        if p > 0.05:
+            cr.arc(btn_cx, btn_cy, btn_r * p, 0, 2 * math.pi)
+            set_color(cr, t["ac"] if is_hov else t["sf2"], 0.98)
+            cr.fill()
+
+        if p > 0.35:
+            icon_alpha = min(1.0, (p - 0.35) / 0.65)
+            draw_macos_menu_icon(
+                cr, btn_cx, btn_cy, 15.0 * p,
+                t["onac"] if is_hov else t["tx"], icon_alpha
+            )
+        cr.restore()
+
+        if p > 0.45:
+            self._add_hitbox(
+                btn_cx - btn_r - 2, btn_cy - btn_r - 2,
+                (btn_r + 2) * 2, (btn_r + 2) * 2,
+                lambda: (spawn_detached(s.slime_cmd), s.trigger_poko_react("happy")),
+                "idle:slime_btn",
+                layer="fixed",
+                right_cb=self._open_slime_cmd_editor,
+            )
+
+    def _draw_idle(self, cr: cairo.Context, cx: float, cy: float, cw: float, ch: float):
+        """Menggambar tampilan kapsul mini (mode idle) beserta Poko, jam, tanggal, Wi-Fi, dan baterai."""
+        s = self.state
+        t = s.theme_colors()
+        s.sys.refresh(is_open=False)
+        now = datetime.now()
+        mid_y = cy + ch / 2.0
+
+        poko_cx = cx + 28
+        draw_poko(cr, s, poko_cx, mid_y + 1.0, 40)
+        self._add_hitbox(
+            cx + 6, cy + 4, 42, ch - 8,
+            lambda: (s.trigger_poko_react("happy"), s.set_open(True)),
+            "idle:poko", layer="fixed"
+        )
+
+        clk = now.strftime("%H:%M")
+        clk_x = cx + 54
+        clk_w = draw_text(cr, clk, clk_x, mid_y + 5, size=13, bold=True, color=t["tx"])
+
+        wd_idx = (now.weekday() + 1) % 7
+        date_str = f"{WEEKDAY_SHORT[wd_idx]}, {now.day} {MONTH_SHORT[now.month - 1]} {now.year % 100:02d}"
+        draw_text(cr, date_str, clk_x + clk_w + 5, mid_y + 4, size=7, color=t["tx2"])
+
+        ind_cx = cx + cw - 12
+        if s.sys.media_status == "Playing":
+            for b in range(3):
+                bh = 5.0 + abs(math.sin(s.anim_t * 7.0 + b * 1.4)) * 10.0
+                bx = ind_cx - 10 + b * 4.5
+                by = cy + (ch - bh) / 2.0
+                rounded_rect(cr, bx, by, 2.8, bh, 1.4)
+                set_color(cr, t["ac"])
+                cr.fill()
+        else:
+            pulse = 0.5 + 0.5 * math.sin(s.anim_t * 3.0)
+            cr.arc(ind_cx, mid_y, 4.0, 0.0, 2 * math.pi)
+            set_color(cr, t["ac"], 0.45 + 0.55 * pulse)
+            cr.fill()
+
+        bat_x = cx + cw - 42
+        draw_battery_icon(cr, bat_x, mid_y, 17.0, 9.0, s.sys.bat, t)
+
+        wifi_cx = cx + cw - 62
+        draw_wifi_icon(cr, wifi_cx, mid_y, 12.0, s.sys.wifi, t)
+
+        self._add_hitbox(cx, cy, cw, ch, lambda: s.set_open(True), "idle:open", layer="fixed")
+
+    def _draw_actionbar(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar bar kontrol cepat (volume, Wi-Fi, Bluetooth, Launcher Apps)."""
+        s = self.state
+        t = s.theme_colors()
+        s.sys.refresh(is_open=True)
+
+        sl_x, sl_y, sl_w, sl_h = 18, y + 14, 168, 22
+        rounded_rect(cr, sl_x, sl_y, sl_w, sl_h, 11)
+        set_color(cr, t["sf"])
+        cr.fill()
+
+        frac = max(0.0, min(1.0, s.sys.vol / 100.0))
+        if frac > 0.0:
+            rounded_rect(cr, sl_x + 2, sl_y + 2, (sl_w - 4) * frac, sl_h - 4, 9)
+            set_color(cr, t["tx3"] if s.sys.vol_mute else t["ac"])
+            cr.fill()
+
+        v_label = f"{'Mute' if s.sys.vol_mute else 'Vol'} {s.sys.vol}%"
+        draw_text(cr, v_label, sl_x + sl_w / 2.0, sl_y + 15, size=10, bold=True, color=t["tx"], align="center")
+        self._add_hitbox(sl_x, sl_y, sl_w, sl_h, s.sys.toggle_mute, "vol:mute")
+
+        bp_w = 24
+        for idx, (lbl, delta) in enumerate((("-", -5), ("+", 5))):
+            bx = sl_x + sl_w + 5 + idx * (bp_w + 4)
+            rounded_rect(cr, bx, sl_y, bp_w, sl_h, 8)
+            set_color(cr, t["sf2"])
+            cr.fill()
+            draw_text(cr, lbl, bx + bp_w / 2.0, sl_y + 15, size=13, bold=True, color=t["tx"], align="center")
+            self._add_hitbox(bx, sl_y, bp_w, sl_h, lambda d=delta: s.sys.set_volume(s.sys.vol + d), f"vol:{lbl}")
+
+        def open_wifi_modal():
+            if s.popover == "wifi":
+                s.popover = None
+            else:
+                s.popover = "wifi"
+                if s.sys.wifi:
+                    s.sys.scan_wifi_async(self.queue_draw)
+
+        def open_launcher_modal():
+            if s.popover == "launcher":
+                s.popover = None
+                s.input_mode = None
+            else:
+                s.popover = "launcher"
+                if not s.all_apps:
+                    s.all_apps = scan_desktop_apps()
+                s.input_mode = "app_search"
+                s.input_buf = ""
+                s.input_selected = False
+                self.grab_focus()
+
+        wifi_lbl = (s.sys.wifi_ssid[:9] + "…") if (s.sys.wifi and len(s.sys.wifi_ssid) > 9) else (s.sys.wifi_ssid or "Wi-Fi")
+        btn_w, btn_h, gap = 74, 34, 7
+        toggles = [
+            (wifi_lbl, s.sys.wifi or s.popover == "wifi", "tg:wifi", open_wifi_modal),
+            ("BT", s.sys.bt, "tg:bt", s.sys.toggle_bt),
+            ("Apps", s.popover == "launcher", "tg:menu", open_launcher_modal),
+        ]
+        start_x = w - 18 - (len(toggles) * btn_w + (len(toggles) - 1) * gap)
+        for i, (lbl, active, hid, cb) in enumerate(toggles):
+            bx = start_x + i * (btn_w + gap)
+            by = y + 8
+            is_hov = (s.hover_id == hid)
+            rounded_rect(cr, bx, by, btn_w, btn_h, 11)
+            set_color(cr, t["ac"] if active else (t["sf"] if is_hov else t["sf2"]))
+            cr.fill()
+            draw_text(
+                cr, lbl, bx + btn_w / 2.0, by + 21,
+                size=10, bold=True, color=t["onac"] if active else t["tx"], align="center"
+            )
+            self._add_hitbox(bx, by, btn_w, btn_h, cb, hid)
+
+    def _draw_greeting(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar kartu sapaan, jam besar, tanggal Masehi/Hijriyah, dan Poko interaktif."""
+        s = self.state
+        t = s.theme_colors()
+        now = datetime.now()
+        hh = now.hour
+        greet = (
+            "Selamat pagi" if hh < 11 else
+            "Selamat siang" if hh < 15 else
+            "Selamat sore" if hh < 18 else
+            "Selamat malam"
+        )
+
+        bx, by, bw, bh = 18, y + 10, 104, 112
+        rounded_rect(cr, bx, by, bw, bh, 20)
+        set_color(cr, t["sf"])
+        cr.fill()
+        rounded_rect(cr, bx, by, bw, bh, 20)
+        set_color(cr, t["ln"], 0.7)
+        cr.set_line_width(1.0)
+        cr.stroke()
+
+        draw_poko(cr, s, bx + bw / 2.0, by + bh / 2.0 + 4, 70)
+        draw_text(cr, ACC_LABEL[s.accessory], bx + bw / 2.0, by + bh - 8, size=9, bold=True, color=t["tx3"], align="center")
+
+        def cycle_acc():
+            idx = ACCESSORIES.index(s.accessory) if s.accessory in ACCESSORIES else 0
+            s.accessory = ACCESSORIES[(idx + 1) % len(ACCESSORIES)]
+            s.trigger_poko_react("happy")
+            s.save_prefs()
+
+        self._add_hitbox(bx, by, bw, bh, cycle_acc, "poko:cycle")
+
+        tx = bx + bw + 18
+        draw_text(cr, f"{greet}, Raa", tx, y + 38, size=18, bold=True, color=t["tx"])
+        clk_main = now.strftime("%H:%M")
+        sec_txt = now.strftime(":%S")
+        cw = draw_text(cr, clk_main, tx, y + 78, size=30, bold=True, color=t["tx"])
+        draw_text(cr, sec_txt, tx + cw + 6, y + 78, size=16, bold=True, color=t["ac"])
+        draw_text(cr, f"Klik Poko ganti gaya · {ACC_LABEL[s.accessory]}", tx, y + 104, size=10, color=t["tx3"])
+
+        wd_idx = (now.weekday() + 1) % 7
+        date_str = f"{WEEKDAY_ID[wd_idx]}, {now.day} {MONTH_ID[now.month - 1]}"
+        dw = text_width(cr, date_str, size=11, bold=True) + 20
+        dx = w - 18 - dw
+        dy = y + 14
+        rounded_rect(cr, dx, dy, dw, 24, 12)
+        set_color(cr, t["sf2"])
+        cr.fill()
+        draw_text(cr, date_str, dx + dw / 2.0, dy + 16, size=10, bold=True, color=t["tx"], align="center")
+
+        h_str = hijri_str(now)
+        hw = text_width(cr, h_str, size=10, bold=True) + 20
+        hx = w - 18 - hw
+        hy = dy + 30
+        rounded_rect(cr, hx, hy, hw, 22, 11)
+        set_color(cr, t["sf"])
+        cr.fill()
+        draw_text(cr, h_str, hx + hw / 2.0, hy + 15, size=10, bold=True, color=t["tx2"], align="center")
+
+    def _draw_media_and_shelf(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar kartu kontrol Media Player dan Rak Berkas (drag & drop)."""
+        s = self.state
+        t = s.theme_colors()
+        gap = 10
+        col_w = (w - 36 - gap) / 2.0
+
+        mx, my, mh = 18, y + 6, 98
+        rounded_rect(cr, mx, my, col_w, mh, 14)
+        set_color(cr, t["sf"])
+        cr.fill()
+        draw_text(cr, "Media Player", mx + 12, my + 20, size=10, bold=True, color=t["tx2"])
+        if s.sys.media_status != "Stopped" and s.sys.media_title:
+            ttl = s.sys.media_title[:26] + ("…" if len(s.sys.media_title) > 26 else "")
+            art = (s.sys.media_artist or "Pemutar Aktif")[:28]
+            draw_text(cr, ttl, mx + 12, my + 40, size=11, bold=True, color=t["tx"])
+            draw_text(cr, art, mx + 12, my + 56, size=9, color=t["tx3"])
+        else:
+            draw_text(cr, "Tidak ada media diputar", mx + 12, my + 44, size=10, italic=True, color=t["tx3"])
+
+        btn_y = my + 66
+        bw = (col_w - 24 - 12) / 3.0
+        for idx, (lbl, cmd) in enumerate((
+            ("Prev", "playerctl previous"),
+            ("Jeda" if s.sys.media_status == "Playing" else "Play", "playerctl play-pause"),
+            ("Next", "playerctl next"),
+        )):
+            bx = mx + 12 + idx * (bw + 6)
+            rounded_rect(cr, bx, btn_y, bw, 22, 7)
+            set_color(cr, t["ac"] if idx == 1 and s.sys.media_status == "Playing" else t["sf2"])
+            cr.fill()
+            draw_text(
+                cr, lbl, bx + bw / 2.0, btn_y + 15, size=9, bold=True,
+                color=t["onac"] if (idx == 1 and s.sys.media_status == "Playing") else t["tx"], align="center"
+            )
+            self._add_hitbox(
+                bx, btn_y, bw, 22,
+                lambda c=cmd: (spawn_detached(c), GLib.timeout_add(300, lambda: (s.sys.refresh_media(), False)[1])),
+                f"media:{idx}"
+            )
+
+        sx = mx + col_w + gap
+        rounded_rect(cr, sx, my, col_w, mh, 14)
+        set_color(cr, t["sf"])
+        cr.fill()
+        draw_text(cr, f"Rak Berkas ({len(s.shelf)})", sx + 12, my + 20, size=10, bold=True, color=t["tx2"])
+        if s.shelf:
+            clr_w = 46
+            rounded_rect(cr, sx + col_w - clr_w - 10, my + 7, clr_w, 18, 9)
+            set_color(cr, t["sf2"])
+            cr.fill()
+            draw_text(cr, "Bersih", sx + col_w - clr_w / 2.0 - 10, my + 19, size=8, bold=True, color=t["tx2"], align="center")
+            self._add_hitbox(sx + col_w - clr_w - 10, my + 7, clr_w, 18, lambda: (s.shelf.clear(), s.save_shelf()), "shelf:clear")
+
+        if not s.shelf:
+            draw_text(cr, "Tarik berkas dari Thunar", sx + 12, my + 46, size=10, italic=True, color=t["tx3"])
+            draw_text(cr, "ke kapsul atau kotak ini", sx + 12, my + 62, size=9, color=t["tx3"])
+        else:
+            for idx, fp in enumerate(s.shelf[:3]):
+                fy = my + 34 + idx * 20
+                fname = Path(fp).name
+                short_n = fname[:24] + ("…" if len(fname) > 24 else "")
+                draw_text(cr, f"• {short_n}", sx + 12, fy + 10, size=9, bold=True, color=t["tx"])
+                self._add_hitbox(sx + 10, fy - 2, col_w - 42, 18, lambda p=fp: spawn_detached(f"xdg-open {shlex.quote(p)}"), f"shelf:open:{idx}")
+                draw_text(cr, "cp", sx + col_w - 22, fy + 10, size=8, bold=True, color=t["ac"], align="center")
+                self._add_hitbox(sx + col_w - 32, fy - 2, 22, 18, lambda p=fp: self._copy_to_clipboard(p), f"shelf:cp:{idx}")
+
+    def _draw_calendar(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar kalender bulanan interaktif dengan navigasi bulan sebelumnya/berikutnya."""
+        s = self.state
+        t = s.theme_colors()
+        now = datetime.now()
+
+        self._section_header(cr, y, w, "Kalender", "Bulan ini", lambda: setattr(s, "cal_offset", 0), "cal:reset")
+
+        nm = now.month + s.cal_offset
+        ny = now.year
+        while nm > 12:
+            nm -= 12
+            ny += 1
+        while nm < 1:
+            nm += 12
+            ny -= 1
+
+        draw_text(cr, f"{MONTH_ID[nm - 1]} {ny}", w / 2.0, y + 48, size=12, bold=True, color=t["tx"], align="center")
+        draw_text(cr, "<", 28, y + 48, size=14, bold=True, color=t["tx2"], align="center")
+        self._add_hitbox(18, y + 34, 24, 22, lambda: setattr(s, "cal_offset", s.cal_offset - 1), "cal:prev")
+        draw_text(cr, ">", w - 28, y + 48, size=14, bold=True, color=t["tx2"], align="center")
+        self._add_hitbox(w - 42, y + 34, 24, 22, lambda: setattr(s, "cal_offset", s.cal_offset + 1), "cal:next")
+
+        grid_x = 18
+        grid_w = w - 36
+        cell_w = grid_w / 7.0
+        grid_y = y + 68
+        cell_h = 21.0
+
+        for i, dname in enumerate(WEEKDAY_SHORT):
+            draw_text(cr, dname, grid_x + (i + 0.5) * cell_w, grid_y, size=9, bold=True, color=t["tx3"], align="center")
+
+        first_wd_sun0 = (date(ny, nm, 1).weekday() + 1) % 7
+        dim = days_in_month(ny, nm)
+        for d in range(1, dim + 1):
+            idx = d + first_wd_sun0 - 1
+            col = idx % 7
+            row = idx // 7 + 1
+            cx = grid_x + (col + 0.5) * cell_w
+            cy = grid_y + row * cell_h
+            is_today = (s.cal_offset == 0 and d == now.day and nm == now.month and ny == now.year)
+            if is_today:
+                cr.arc(cx, cy - 4, 10.5, 0.0, 2.0 * math.pi)
+                set_color(cr, t["ac"])
+                cr.fill()
+            draw_text(
+                cr, str(d), cx, cy,
+                size=11, bold=is_today, color=t["onac"] if is_today else t["tx"], align="center"
+            )
+
+    def _draw_prayer(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar jadwal sholat harian beserta hitung mundur waktu berikutnya."""
+        s = self.state
+        t = s.theme_colors()
+        p_name, p_mins, times = s.next_prayer()
+        loc = s.active_location()
+
+        self._section_header(cr, y, w, "Jadwal Sholat", "✎ Lokasi", self._start_location_wizard, "loc:edit")
+
+        loc_parts = [loc.get("name", "")]
+        if loc.get("kec") and loc["kec"] not in ("", "-"):
+            loc_parts.append(loc["kec"])
+        loc_line = " · ".join(x for x in loc_parts if x)
+        if loc.get("kab"):
+            loc_line = f"{loc_line}, {loc['kab']}" if loc_line else loc["kab"]
+
+        draw_text(cr, f"{p_name} dalam {countdown_str(p_mins)}", 18, y + 54, size=13, bold=True, color=t["tx"])
+        draw_text(cr, loc_line, 18, y + 73, size=10, color=t["tx3"])
+        draw_text(cr, f"TZ {loc.get('tz', 7):+g}", w - 18, y + 73, size=9, color=t["tx3"], align="right")
+
+        grid_y = y + 88
+        cell_w = (w - 36) / 6.0
+        for i, p in enumerate(times):
+            cx = 18 + i * cell_w
+            is_next = (p["name"] == p_name)
+            rounded_rect(cr, cx + 2, grid_y, cell_w - 4, 54, 10)
+            set_color(cr, t["ac"] if is_next else t["sf"])
+            cr.fill()
+            fg = t["onac"] if is_next else t["tx"]
+            sub_fg = t["onac"] if is_next else t["tx3"]
+            draw_text(cr, p["name"], cx + cell_w / 2.0, grid_y + 18, size=9, bold=True, color=sub_fg, align="center")
+            draw_text(cr, fmt_hm(p["t"]), cx + cell_w / 2.0, grid_y + 38, size=11, bold=True, color=fg, align="center")
+
+    def _draw_quickcmd(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar grid tombol Quick Commands dari quickcmd.txt."""
+        s = self.state
+        t = s.theme_colors()
+        self._section_header(cr, y, w, "Quick Commands", "Muat ulang", lambda: setattr(s, "quickcmd", s.load_quickcmd()), "qc:reload")
+
+        cmds = s.quickcmd
+        if not cmds:
+            draw_text(cr, f"Tambahkan perintah di {QUICK_FILE}", 18, y + 54, size=10, color=t["tx3"])
+            return
+
+        cols, gap = 3, 8
+        btn_w = (w - 36 - gap * (cols - 1)) / cols
+        btn_h = 34
+        for idx, item in enumerate(cmds):
+            c = idx % cols
+            r = idx // cols
+            bx = 18 + c * (btn_w + gap)
+            by = y + 38 + r * (btn_h + gap)
+            hid = f"qc:{idx}"
+            is_hov = (s.hover_id == hid)
+            rounded_rect(cr, bx, by, btn_w, btn_h, 10)
+            set_color(cr, t["sf"] if is_hov else t["sf2"])
+            cr.fill()
+            if is_hov:
+                rounded_rect(cr, bx, by, btn_w, btn_h, 10)
+                set_color(cr, t["ac"])
+                cr.set_line_width(1.3)
+                cr.stroke()
+            draw_text(cr, item["label"], bx + btn_w / 2.0, by + btn_h / 2.0 + 4, size=10, bold=True, color=t["tx"], align="center")
+            cmd_str = item["cmd"]
+            self._add_hitbox(bx, by, btn_w, btn_h, lambda cstr=cmd_str: spawn_detached(cstr), hid)
+
+    def _draw_focus(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar timer fokus Pomodoro dengan cincin progres dan tombol kontrol."""
+        s = self.state
+        t = s.theme_colors()
+        self._section_header(cr, y, w, "Fokus")
+
+        ring_sz = 104
+        rcx = 18 + ring_sz / 2.0
+        rcy = y + 42 + ring_sz / 2.0
+        rr = ring_sz / 2.0 - 8
+
+        cr.set_line_width(7.0)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        set_color(cr, t["sf2"])
+        cr.arc(rcx, rcy, rr, 0.0, 2.0 * math.pi)
+        cr.stroke()
+
+        frac = max(0.0, min(1.0, 1.0 - (s.focus_left / max(1, s.focus_tot))))
+        set_color(cr, t["ac"])
+        cr.arc(rcx, rcy, rr, -math.pi / 2.0, -math.pi / 2.0 + 2.0 * math.pi * frac)
+        cr.stroke()
+
+        m_left = max(0, s.focus_left // 60)
+        s_left = max(0, s.focus_left % 60)
+        draw_text(cr, f"{m_left:02d}:{s_left:02d}", rcx, rcy + 6, size=17, bold=True, color=t["tx"], align="center")
+
+        info_x = 18 + ring_sz + 14
+        draw_text(cr, "Sesi Fokus" if s.focus_mode == "focus" else "Waktu Rehat", info_x, y + 72, size=12, bold=True, color=t["tx"])
+        draw_text(cr, "Berjalan" if s.focus_run else "Siap", info_x, y + 90, size=10, color=t["ac"] if s.focus_run else t["tx3"])
+
+        btn_y, btn_h, gap = y + 160, 32, 8
+        btn_w = (w - 36 - 2 * gap) / 3.0
+
+        def toggle_focus():
+            if s.focus_run:
+                s.focus_run = False
+            else:
+                s.focus_until = time.time() + s.focus_left
+                s.focus_run = True
+                s.trigger_poko_react("focus")
+
+        def reset_focus():
+            s.focus_run = False
+            s.focus_left = s.focus_tot
+
+        def switch_mode():
+            s.focus_mode = "break" if s.focus_mode == "focus" else "focus"
+            s.focus_tot = 1500 if s.focus_mode == "focus" else 300
+            s.focus_left = s.focus_tot
+            s.focus_run = False
+
+        btns = [
+            ("Jeda" if s.focus_run else "Mulai", True, toggle_focus),
+            ("Reset", False, reset_focus),
+            ("Rehat" if s.focus_mode == "focus" else "Fokus", False, switch_mode),
+        ]
+        for idx, (lbl, primary, fn) in enumerate(btns):
+            bx = 18 + idx * (btn_w + gap)
+            rounded_rect(cr, bx, btn_y, btn_w, btn_h, 10)
+            set_color(cr, t["ac"] if primary else t["sf2"])
+            cr.fill()
+            draw_text(cr, lbl, bx + btn_w / 2.0, btn_y + 20, size=10, bold=True, color=t["onac"] if primary else t["tx"], align="center")
+            self._add_hitbox(bx, btn_y, btn_w, btn_h, fn, f"focus:{idx}")
+
+    def _draw_water(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar pelacak air minum harian (target 8 gelas)."""
+        s = self.state
+        t = s.theme_colors()
+        self._section_header(cr, y, w, "Air Minum")
+        draw_text(cr, f"{s.water} / 8 gelas", w - 18, y + 20, size=10, bold=True, color=t["tx2"], align="right")
+
+        gap = 5
+        gw = (w - 36 - 7 * gap) / 8.0
+        gh = 38
+        gy = y + 38
+        for i in range(8):
+            gx = 18 + i * (gw + gap)
+            filled = i < s.water
+            rounded_rect(cr, gx, gy, gw, gh, 7)
+            set_color(cr, t["ac"] if filled else t["sf2"])
+            cr.fill()
+            draw_text(cr, str(i + 1), gx + gw / 2.0, gy + 23, size=10, bold=True, color=t["onac"] if filled else t["tx3"], align="center")
+
+            def set_glass(idx=i):
+                s.water = idx if idx < s.water else idx + 1
+                if s.water == 8:
+                    s.trigger_poko_react("happy")
+                s.save_prefs()
+
+            self._add_hitbox(gx, gy, gw, gh, set_glass, f"water:{i}")
+
+    def _draw_todos(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar daftar tugas (to-do list) dengan centang, tambah, dan hapus."""
+        s = self.state
+        t = s.theme_colors()
+
+        def start_add_todo():
+            s.input_mode = "todo_add"
+            s.input_buf = ""
+            s.input_selected = False
+            self.grab_focus()
+
+        self._section_header(cr, y, w, "Tugas", "+ Tugas", start_add_todo, "todo:add")
+
+        if not s.todos:
+            draw_text(cr, "Belum ada tugas. Klik + Tugas", 18, y + 54, size=10, color=t["tx3"])
+            return
+
+        for idx, item in enumerate(s.todos):
+            ty = y + 36 + idx * 34
+            hid = f"todo:{idx}"
+            is_hov = (s.hover_id == hid)
+            if is_hov:
+                rounded_rect(cr, 16, ty + 2, w - 32, 28, 8)
+                set_color(cr, t["sf"])
+                cr.fill()
+
+            cbx, cby = 20, ty + 7
+            rounded_rect(cr, cbx, cby, 17, 17, 5)
+            set_color(cr, t["ac"] if item["done"] else t["sf2"])
+            cr.fill()
+            if item["done"]:
+                draw_text(cr, "v", cbx + 8.5, cby + 13, size=11, bold=True, color=t["onac"], align="center")
+
+            def toggle_item(i=idx):
+                s.todos[i]["done"] = not s.todos[i]["done"]
+                s.save_todos()
+
+            self._add_hitbox(18, ty + 2, w - 56, 28, toggle_item, hid)
+            draw_text(cr, item["text"], cbx + 25, cby + 13, size=11, color=t["tx3"] if item["done"] else t["tx"])
+
+            del_x = w - 38
+            draw_text(cr, "x", del_x + 8, cby + 13, size=12, bold=True, color=t["tx3"], align="center")
+
+            def del_item(i=idx):
+                s.todos.pop(i)
+                s.save_todos()
+
+            self._add_hitbox(del_x, ty + 2, 20, 28, del_item, f"todo:del:{idx}")
+
+    def _draw_notes(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar kotak Catatan Cepat yang dapat diedit dan disalin."""
+        s = self.state
+        t = s.theme_colors()
+
+        def edit_notes():
+            s.input_mode = "notes"
+            s.input_buf = s.notes.strip()
+            s.input_selected = False
+            self.grab_focus()
+
+        self._section_header(cr, y, w, "Catatan Cepat", "✎ Edit / Paste", edit_notes, "notes:edit")
+
+        bx, by, bw, bh = 18, y + 38, w - 36, 86
+        rounded_rect(cr, bx, by, bw, bh, 12)
+        set_color(cr, t["sf"])
+        cr.fill()
+        self._add_hitbox(bx, by, bw, bh, edit_notes, "notes:box")
+
+        raw = (s.input_buf + "_") if s.input_mode == "notes" else s.notes.strip()
+        if not raw:
+            draw_text(cr, "(kosong — klik kotak ini untuk mengetik atau Ctrl+V)", bx + 12, by + 22, size=10, italic=True, color=t["tx3"])
+            return
+
+        words = raw.split()
+        lines = []
+        cur = ""
+        for wd in words:
+            trial = wd if not cur else f"{cur} {wd}"
+            if text_width(cr, trial, size=11) > bw - 24:
+                lines.append(cur)
+                cur = wd
+            else:
+                cur = trial
+        if cur:
+            lines.append(cur)
+
+        for i, ln in enumerate(lines[:3]):
+            draw_text(cr, ln, bx + 12, by + 22 + i * 18, size=11, color=t["tx"])
+
+        cp_w = 50
+        rounded_rect(cr, bx + bw - cp_w - 8, by + bh - 24, cp_w, 18, 9)
+        set_color(cr, t["sf2"])
+        cr.fill()
+        draw_text(cr, "Salin", bx + bw - cp_w / 2.0 - 8, by + bh - 12, size=8, bold=True, color=t["tx2"], align="center")
+        self._add_hitbox(bx + bw - cp_w - 8, by + bh - 24, cp_w, 18, lambda: self._copy_to_clipboard(s.notes), "notes:copy")
+
+    def _draw_mini_graph(self, cr: cairo.Context, x: float, y: float, w: float, h: float,
+                         data, color, max_val: float = None):
+        """Menggambar grafik garis mini (sparkline) untuk kartu monitor sistem."""
+        t = self.state.theme_colors()
+        rounded_rect(cr, x, y, w, h, 8)
+        set_color(cr, t["sf2"])
+        cr.fill()
+        if len(data) < 2:
+            return
+        top = max_val if max_val is not None else max(max(data), 10.0)
+        step = w / (len(data) - 1)
+        set_color(cr, color)
+        cr.set_line_width(1.6)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        for i, val in enumerate(data):
+            px = x + i * step
+            py = y + h - max(0.0, min(1.0, val / top)) * (h - 6) - 3
+            if i == 0:
+                cr.move_to(px, py)
+            else:
+                cr.line_to(px, py)
+        cr.stroke()
+
+    def _draw_system(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar 3 kartu monitor sistem (CPU, RAM, NET) dan status baterai."""
+        s = self.state
+        t = s.theme_colors()
+        s.sys.refresh(is_open=True)
+        self._section_header(cr, y, w, "Sistem")
+
+        gap = 8
+        cw = (w - 36 - 2 * gap) / 3.0
+        cards = [
+            ("CPU", f"{s.sys.cpu_cur:.0f}%", s.sys.cpu_hist, t["ac"], 100.0),
+            ("RAM", f"{s.sys.ram_cur:.0f}%", s.sys.ram_hist, t["warn"], 100.0),
+            ("NET", f"{s.sys.net_cur:.0f} KB/s", s.sys.net_hist, t["tx2"], None),
+        ]
+        for i, (lbl, val, hist, col, mx) in enumerate(cards):
+            cx = 18 + i * (cw + gap)
+            rounded_rect(cr, cx, y + 38, cw, 82, 12)
+            set_color(cr, t["sf"])
+            cr.fill()
+            draw_text(cr, lbl, cx + 10, y + 56, size=9, bold=True, color=t["tx3"])
+            draw_text(cr, val, cx + 10, y + 73, size=12, bold=True, color=t["tx"])
+            self._draw_mini_graph(cr, cx + 10, y + 81, cw - 20, 28, hist, col, mx)
+
+        draw_text(cr, f"Baterai: {s.sys.bat}%", 18, y + 134, size=10, color=t["tx3"])
+
+    def _draw_appearance_and_pos(self, cr: cairo.Context, y: float, w: float):
+        """Menggambar pemilih tema, posisi pulau, auto-hide fullscreen, dan Smart Toggle modul."""
+        s = self.state
+        t = s.theme_colors()
+        self._section_header(cr, y, w, "Tema, Posisi & Modul Ekosistem")
+
+        # Baris 1: 5 tombol tema
+        items = [
+            ("mint", "Mint", THEMES["mint"]["ac"]),
+            ("shadow", "Shadow", THEMES["shadow"]["ac"]),
+            ("gosh", "Gosh", THEMES["gosh"]["ac"]),
+            ("pastel", "Pastel", THEMES["pastel"]["ac"]),
+            ("neon", "Neon", THEMES["neon"]["ac"]),
+        ]
+        gap = 8
+        bw = (w - 36 - gap * (len(items) - 1)) / len(items)
+        bh = 36
+        for i, (key, lbl, sw) in enumerate(items):
+            bx = 18 + i * (bw + gap)
+            by = y + 36
+            is_cur = (s.theme == key)
+            rounded_rect(cr, bx, by, bw, bh, 10)
+            set_color(cr, t["ac"] if is_cur else t["sf2"])
+            cr.fill()
+            cr.arc(bx + 12, by + bh / 2.0, 4.0, 0.0, 2.0 * math.pi)
+            set_color(cr, sw)
+            cr.fill()
+            draw_text(
+                cr, lbl, bx + bw / 2.0 + 5, by + bh / 2.0 + 4,
+                size=10, bold=True, color=t["onac"] if is_cur else t["tx"], align="center"
+            )
+
+            def pick_theme(k=key):
+                s.theme = k
+                s.trigger_poko_react("happy")
+                s.save_prefs()
+
+            self._add_hitbox(bx, by, bw, bh, pick_theme, f"theme:{key}")
+
+        # Baris 2: 4 posisi + 1 tombol auto-hide fullscreen
+        py = y + 80
+        pbw = (w - 36 - 4 * gap) / 5.0
+        for idx, pos_key in enumerate(POSITIONS):
+            bx = 18 + idx * (pbw + gap)
+            is_cur = (s.position == pos_key)
+            rounded_rect(cr, bx, py, pbw, 32, 9)
+            set_color(cr, t["ac"] if is_cur else t["sf2"])
+            cr.fill()
+            draw_text(
+                cr, POS_LABEL[pos_key], bx + pbw / 2.0, py + 20,
+                size=9, bold=True, color=t["onac"] if is_cur else t["tx"], align="center"
+            )
+
+            def set_pos(pk=pos_key):
+                s.position = pk
+                self._apply_window_position()
+                s.save_prefs()
+
+            self._add_hitbox(bx, py, pbw, 32, set_pos, f"pos:{pos_key}")
+
+        ah_x = 18 + len(POSITIONS) * (pbw + gap)
+        rounded_rect(cr, ah_x, py, pbw, 32, 9)
+        set_color(cr, t["ac"] if s.auto_hide_fs else t["sf2"])
+        cr.fill()
+        draw_text(
+            cr, f"FS:{'ON' if s.auto_hide_fs else 'OFF'}",
+            ah_x + pbw / 2.0, py + 20, size=9, bold=True,
+            color=t["onac"] if s.auto_hide_fs else t["tx"], align="center"
+        )
+        self._add_hitbox(
+            ah_x, py, pbw, 32,
+            lambda: (setattr(s, "auto_hide_fs", not s.auto_hide_fs), s.save_prefs()),
+            "pos:autohide"
+        )
+
+        # Baris 3: Smart Toggle integrasi PockyRaa-Menu & PockyRaa-Dock
+        my = y + 120
+        mbw = (w - 36 - gap) / 2.0
+        for idx, (mkey, mlbl, enabled) in enumerate((
+            ("menu", "Menu (Tangan Slime)", s.menu_enabled),
+            ("dock", "Dock (FAB Kapsul)", s.dock_enabled),
+        )):
+            bx = 18 + idx * (mbw + gap)
+            hid = f"mod:{mkey}"
+            is_hov = (s.hover_id == hid)
+            rounded_rect(cr, bx, my, mbw, 32, 9)
+            set_color(cr, t["ac"] if enabled else (t["sf"] if is_hov else t["sf2"]))
+            cr.fill()
+            status_txt = "ON" if enabled else "OFF"
+            draw_text(
+                cr, f"{mlbl}: {status_txt}", bx + mbw / 2.0, my + 20,
+                size=10, bold=True, color=t["onac"] if enabled else t["tx"], align="center"
+            )
+            self._add_hitbox(
+                bx, my, mbw, 32,
+                lambda k=mkey, en=enabled: self.set_module_enabled(k, not en),
+                hid
+            )
+
+    def _sections(self):
+        """Daftar terurut seluruh bagian UI beserta tinggi masing-masing (piksel)."""
+        return [
+            ("actionbar", 52, self._draw_actionbar),
+            ("greeting", 130, self._draw_greeting),
+            ("mediashelf", 110, self._draw_media_and_shelf),
+            ("calendar", 206, self._draw_calendar),
+            ("prayer", 160, self._draw_prayer),
+            ("quickcmd", 40 + max(1, (len(self.state.quickcmd) + 2) // 3) * 42, self._draw_quickcmd),
+            ("focus", 202, self._draw_focus),
+            ("water", 90, self._draw_water),
+            ("todos", 42 + max(1, len(self.state.todos)) * 34, self._draw_todos),
+            ("notes", 136, self._draw_notes),
+            ("system", 146, self._draw_system),
+            ("appearance", 166, self._draw_appearance_and_pos),
+        ]
+
+    def _draw_wifi_popover(self, cr: cairo.Context, cx: float, cy: float, cw: float):
+        """Menggambar popover pengaturan dan pemindaian jaringan Wi-Fi."""
+        s = self.state
+        t = s.theme_colors()
+        pw, ph = 330.0, 320.0
+        px = cx + cw - pw - 22.0
+        py = cy + 62.0
+
+        rounded_rect(cr, px, py, pw, ph, 16)
+        set_color(cr, t["bg"], 0.99)
+        cr.fill()
+        rounded_rect(cr, px, py, pw, ph, 16)
+        set_color(cr, t["ac"], 0.85)
+        cr.set_line_width(1.5)
+        cr.stroke()
+
+        draw_text(cr, "Pengaturan Wi-Fi", px + 16, py + 24, size=12, bold=True, color=t["tx"])
+
+        tg_w, tg_h = 58, 24
+        tg_x = px + pw - tg_w - 16
+        tg_y = py + 10
+        rounded_rect(cr, tg_x, tg_y, tg_w, tg_h, 12)
+        set_color(cr, t["ac"] if s.sys.wifi else t["sf2"])
+        cr.fill()
+        draw_text(cr, "ON" if s.sys.wifi else "OFF", tg_x + tg_w / 2.0, tg_y + 16, size=10, bold=True, color=t["onac"] if s.sys.wifi else t["tx"], align="center")
+        self._add_hitbox(tg_x, tg_y, tg_w, tg_h, lambda: s.sys.toggle_wifi(self.queue_draw), "wifi:toggle", layer="popover")
+
+        sc_w = 78
+        sc_x = tg_x - sc_w - 8
+        rounded_rect(cr, sc_x, tg_y, sc_w, tg_h, 12)
+        set_color(cr, t["sf2"])
+        cr.fill()
+        draw_text(cr, "Scan" if not s.sys.wifi_scanning else "Memindai…", sc_x + sc_w / 2.0, tg_y + 16, size=9, bold=True, color=t["tx2"], align="center")
+        self._add_hitbox(sc_x, tg_y, sc_w, tg_h, lambda: s.sys.scan_wifi_async(self.queue_draw), "wifi:scan", layer="popover")
+
+        if s.sys.wifi_status_msg:
+            draw_text(cr, s.sys.wifi_status_msg[:44], px + 16, py + 48, size=9, color=t["ac"])
+
+        if not s.sys.wifi:
+            draw_text(cr, "Wi-Fi nonaktif. Klik ON untuk memindai.", px + 16, py + 84, size=10, color=t["tx3"])
+            return
+
+        list_y = py + 60
+        for idx, net in enumerate(s.sys.wifi_list[:6]):
+            ny = list_y + idx * 32
+            rounded_rect(cr, px + 14, ny, pw - 28, 28, 8)
+            set_color(cr, t["sf2"] if net["active"] else t["sf"])
+            cr.fill()
+
+            lock_mark = "[Sandi] " if net["secure"] else ""
+            lbl = f"{'✓ ' if net['active'] else ''}{net['ssid'][:22]}"
+            draw_text(cr, lbl, px + 22, ny + 18, size=10, bold=net["active"], color=t["ac"] if net["active"] else t["tx"])
+            draw_text(cr, f"{lock_mark}{net['signal']}%", px + pw - 22, ny + 18, size=9, color=t["tx3"], align="right")
+
+            def select_wifi(n=net):
+                if n["active"]:
+                    return
+                if n["secure"]:
+                    s.wifi_target_ssid = n["ssid"]
+                    s.input_mode = "wifi_pass"
+                    s.input_buf = ""
+                    s.input_selected = False
+                    self.grab_focus()
+                else:
+                    s.sys.connect_wifi_async(n["ssid"], "", self.queue_draw)
+
+            self._add_hitbox(px + 14, ny, pw - 28, 28, select_wifi, f"wifi:net:{idx}", layer="popover")
+
+        if s.input_mode == "wifi_pass":
+            iy = py + ph - 56
+            rounded_rect(cr, px + 14, iy, pw - 28, 44, 10)
+            set_color(cr, t["sf2"])
+            cr.fill()
+            rounded_rect(cr, px + 14, iy, pw - 28, 44, 10)
+            set_color(cr, t["ac"])
+            cr.set_line_width(1.2)
+            cr.stroke()
+            draw_text(cr, f"Sandi untuk {s.wifi_target_ssid[:24]} (Enter sambung / Ctrl+V):", px + 22, iy + 16, size=8, bold=True, color=t["tx2"])
+            masked = "*" * len(s.input_buf) if s.input_buf else ""
+            draw_text(cr, f"{masked}_", px + 22, iy + 34, size=12, bold=True, color=t["tx"])
+
+    def _draw_launcher_popover(self, cr: cairo.Context, cx: float, cy: float, cw: float):
+        """Menggambar popover Launcher Aplikasi dengan pencarian cepat."""
+        s = self.state
+        t = s.theme_colors()
+        pw, ph = 420.0, 410.0
+        px = cx + (cw - pw) / 2.0
+        py = cy + 62.0
+
+        rounded_rect(cr, px, py, pw, ph, 18)
+        set_color(cr, t["bg"], 0.99)
+        cr.fill()
+        rounded_rect(cr, px, py, pw, ph, 18)
+        set_color(cr, t["ac"], 0.85)
+        cr.set_line_width(1.5)
+        cr.stroke()
+
+        draw_text(cr, "Launcher Aplikasi PockyRaa", px + 16, py + 24, size=12, bold=True, color=t["tx"])
+        draw_text(cr, "Esc tutup · Enter buka teratas", px + pw - 16, py + 24, size=9, color=t["tx3"], align="right")
+
+        sb_x, sb_y, sb_w, sb_h = px + 16, py + 34, pw - 32, 34
+        rounded_rect(cr, sb_x, sb_y, sb_w, sb_h, 10)
+        set_color(cr, t["sf2"])
+        cr.fill()
+        rounded_rect(cr, sb_x, sb_y, sb_w, sb_h, 10)
+        set_color(cr, t["ac"])
+        cr.set_line_width(1.2)
+        cr.stroke()
+
+        q = s.input_buf if s.input_mode == "app_search" else ""
+        disp = f"{q}_" if q else "Ketik nama aplikasi (atau Ctrl+V)…"
+        draw_text(cr, disp, sb_x + 12, sb_y + 22, size=11, bold=bool(q), color=t["tx"] if q else t["tx3"])
+
+        ql = q.lower().strip()
+        filtered = [a for a in s.all_apps if ql in a["name"].lower() or ql in a["cat"].lower()] if ql else s.all_apps
+        for idx, app in enumerate(filtered[:9]):
+            ay = py + 78 + idx * 34
+            hid = f"app:{idx}"
+            is_hov = (s.hover_id == hid)
+            rounded_rect(cr, px + 16, ay, pw - 32, 30, 8)
+            set_color(cr, t["ac"] if (is_hov or (idx == 0 and ql)) else t["sf"])
+            cr.fill()
+            active_row = is_hov or (idx == 0 and bool(ql))
+            draw_text(cr, app["name"][:34], px + 26, ay + 19, size=11, bold=True, color=t["onac"] if active_row else t["tx"])
+            draw_text(cr, app["cat"][:16], px + pw - 26, ay + 19, size=9, color=t["onac"] if active_row else t["tx3"], align="right")
+
+            def launch_app(cmd=app["exec"]):
+                spawn_detached(cmd)
+                s.set_open(False)
+
+            self._add_hitbox(px + 16, ay, pw - 32, 30, launch_app, hid, layer="popover")
+
+    def _draw_module_notice(self, cr: cairo.Context, vx: float, vy: float, vw: float, vh: float):
+        """Menggambar kartu notifikasi pintar Poko saat modul belum tersedia."""
+        s = self.state
+        notice = s.module_notice
+        if not notice:
+            return
+        t = s.theme_colors()
+
+        nw = min(vw - 36.0, 440.0)
+        nh = 112.0
+        nx = vx + (vw - nw) / 2.0
+        ny = vy + vh - nh - 16.0
+
+        rounded_rect(cr, nx, ny, nw, nh, 14)
+        set_color(cr, t["bg"], 0.99)
+        cr.fill()
+        rounded_rect(cr, nx, ny, nw, nh, 14)
+        set_color(cr, t["warn"], 0.92)
+        cr.set_line_width(1.6)
+        cr.stroke()
+
+        draw_text(cr, notice["title"], nx + 16, ny + 24, size=12, bold=True, color=t["warn"])
+
+        # Bungkus teks pesan agar rapi maksimal 2 baris
+        words = notice["msg"].split()
+        lines, cur = [], ""
+        for wd in words:
+            trial = wd if not cur else f"{cur} {wd}"
+            if text_width(cr, trial, size=10) > nw - 32:
+                lines.append(cur)
+                cur = wd
+            else:
+                cur = trial
+        if cur:
+            lines.append(cur)
+        for i, ln in enumerate(lines[:2]):
+            draw_text(cr, ln, nx + 16, ny + 44 + i * 16, size=10, color=t["tx"])
+
+        # Tombol [Lihat Caranya] dan [Tutup]
+        btn_y = ny + nh - 34
+        guide_url = notice.get("guide", "")
+        if guide_url:
+            g_w = 114
+            g_x = nx + 16
+            g_hov = (s.hover_id == "notice:guide")
+            rounded_rect(cr, g_x, btn_y, g_w, 24, 8)
+            set_color(cr, t["ac"] if g_hov else t["sf2"])
+            cr.fill()
+            draw_text(
+                cr, "Lihat Caranya", g_x + g_w / 2.0, btn_y + 16,
+                size=10, bold=True, color=t["onac"] if g_hov else t["tx"], align="center"
+            )
+            self._add_hitbox(
+                g_x, btn_y, g_w, 24,
+                lambda u=guide_url: spawn_detached(f"xdg-open {shlex.quote(u)}"),
+                "notice:guide", layer="fixed"
+            )
+
+        c_w = 70
+        c_x = nx + nw - c_w - 16
+        c_hov = (s.hover_id == "notice:close")
+        rounded_rect(cr, c_x, btn_y, c_w, 24, 8)
+        set_color(cr, t["warn"] if c_hov else t["sf2"])
+        cr.fill()
+        draw_text(
+            cr, "Tutup", c_x + c_w / 2.0, btn_y + 16,
+            size=10, bold=True, color=t["onac"] if c_hov else t["tx"], align="center"
+        )
+        self._add_hitbox(
+            c_x, btn_y, c_w, 24,
+            lambda: setattr(s, "module_notice", None),
+            "notice:close", layer="fixed"
+        )
+
+    def _draw_open(self, cr: cairo.Context, cx: float, cy: float, cw: float, ch: float):
+        """Menggambar seluruh konten panel penuh yang bisa di-scroll beserta overlay popover/toast."""
+        s = self.state
+        t = s.theme_colors()
+        pad = float(DIM["pad"])
+        vx, vy = cx + pad, cy + pad
+        vw, vh = cw - 2.0 * pad, ch - 2.0 * pad
+        s.view_x, s.view_y, s.view_w, s.view_h = vx, vy, vw, vh
+
+        secs = self._sections()
+        s.content_h = sum(sh for _, sh, _ in secs) + 16.0
+        max_scroll = max(0.0, s.content_h - vh)
+        s.scroll_tgt = max(0.0, min(max_scroll, s.scroll_tgt))
+        s.scroll_y = max(0.0, min(max_scroll, s.scroll_y))
+
+        cr.save()
+        rounded_rect(cr, vx, vy, vw, vh, max(4.0, DIM["radius"] - pad))
+        cr.clip()
+        cr.translate(vx, vy - s.scroll_y)
+
+        cur_y = 0.0
+        for _, sh, fn in secs:
+            if cur_y + sh >= s.scroll_y - 8 and cur_y <= s.scroll_y + vh + 8:
+                fn(cr, cur_y, vw)
+            cur_y += sh
+
+        cr.restore()
+
+        if s.popover == "wifi":
+            self._draw_wifi_popover(cr, cx, cy, cw)
+        elif s.popover == "launcher":
+            self._draw_launcher_popover(cr, cx, cy, cw)
+        elif s.input_mode is not None:
+            prompts = {
+                "notes": "Edit Catatan Cepat (Ctrl+V tempel · Enter simpan · Esc batal)",
+                "todo_add": "Tambah Tugas Baru (Ctrl+V tempel · Enter simpan · Esc batal)",
+                "loc_name": "Lokasi 1/6: Nama Kota / Tempat",
+                "loc_kec": "Lokasi 2/6: Kecamatan (atau '-')",
+                "loc_kab": "Lokasi 3/6: Kabupaten / Kota",
+                "loc_lat": "Lokasi 4/6: Latitude (mis. -6.08)",
+                "loc_lon": "Lokasi 5/6: Longitude (mis. 106.92)",
+                "loc_tz": "Lokasi 6/6: Zona Waktu / TZ (mis. 7 atau 8)",
+            }
+            box_w = vw - 36
+            box_h = 84
+            bx = vx + 18
+            by = vy + max(16.0, vh / 2.0 - box_h / 2.0)
+            rounded_rect(cr, bx, by, box_w, box_h, 14)
+            set_color(cr, t["bg"])
+            cr.fill()
+            rounded_rect(cr, bx, by, box_w, box_h, 14)
+            set_color(cr, t["ac"])
+            cr.set_line_width(1.6)
+            cr.stroke()
+            draw_text(cr, prompts.get(s.input_mode, "Input"), bx + 14, by + 22, size=10, bold=True, color=t["tx2"])
+            disp_buf = f"[{s.input_buf}]" if s.input_selected and s.input_buf else f"{s.input_buf}_"
+            draw_text(cr, disp_buf[-56:], bx + 14, by + 50, size=14, bold=True, color=t["tx"])
+            draw_text(cr, "Mendukung Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+X", bx + 14, by + 70, size=9, color=t["tx3"])
+
+        # Kartu notifikasi modul pintar (bila modul belum terpasang)
+        if s.module_notice is not None:
+            self._draw_module_notice(cr, vx, vy, vw, vh)
+
+        # Scrollbar tipis di sisi kanan
+        if s.content_h > vh + 2.0:
+            sb_x = cx + cw - 7
+            sb_y = vy + 4
+            sb_h = vh - 8
+            thumb_h = max(28.0, sb_h * (vh / s.content_h))
+            ratio = s.scroll_y / max(1.0, max_scroll)
+            thumb_y = sb_y + (sb_h - thumb_h) * ratio
+            rounded_rect(cr, sb_x, sb_y, 3, sb_h, 1.5)
+            set_color(cr, t["sf2"])
+            cr.fill()
+            rounded_rect(cr, sb_x, thumb_y, 3, thumb_h, 1.5)
+            set_color(cr, t["ac"])
+            cr.fill()
+
+        # Tombol tutup (x) di pojok kanan atas
+        cb_sz = 26
+        cb_x = cx + cw - cb_sz - 10
+        cb_y = cy + 10
+        is_cb_hov = (s.hover_id == "close")
+        rounded_rect(cr, cb_x, cb_y, cb_sz, cb_sz, 8)
+        set_color(cr, t["ac"] if is_cb_hov else t["sf2"])
+        cr.fill()
+        draw_text(cr, "x", cb_x + cb_sz / 2.0, cb_y + 17, size=12, bold=True, color=t["onac"] if is_cb_hov else t["tx"], align="center")
+        self._add_hitbox(cb_x, cb_y, cb_sz, cb_sz, lambda: s.set_open(False), "close", layer="fixed")
+
+    # ----------------------------------------------------------
+    # 6D. Event Handler GTK (Draw, Mouse, Scroll, Keyboard, DnD)
+    # ----------------------------------------------------------
+    def on_realize(self, _widget):
+        """Memaksa pembaruan input shape saat jendela pertama kali direalisasikan."""
+        self._update_input_region(force=True)
+
+    def on_drag_data_received(self, _widget, _context, _x, _y, data, _info, _time):
+        """Menangani berkas yang diseret (drag-and-drop) ke Rak Berkas PockyRaa."""
+        uris = data.get_uris()
+        paths = []
+        if uris:
+            for u in uris:
+                try:
+                    fname, _ = GLib.filename_from_uri(u)
+                    if fname:
+                        paths.append(fname)
+                except Exception:
+                    pass
+        else:
+            txt = data.get_text() or ""
+            for line in txt.splitlines():
+                line = line.strip()
+                if line.startswith("file://"):
+                    try:
+                        fname, _ = GLib.filename_from_uri(line)
+                        if fname:
+                            paths.append(fname)
+                    except Exception:
+                        pass
+                elif Path(line).exists():
+                    paths.append(line)
+        if paths:
+            self.state.add_to_shelf(paths)
+            self._wake_loop()
+            self.queue_draw()
+
+    def on_draw(self, _widget, cr: cairo.Context):
+        """Event gambar utama Cairo: membersihkan latar, menggambar kartu, dan konten."""
+        s = self.state
+        t = s.theme_colors()
+        s.hitboxes = []
+
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.restore()
+
+        cx, cy, cw, ch = self._card_rect()
+        r = min(float(DIM["radius"]), cw / 2.0, ch / 2.0)
+        is_notch = (s.position == "notch")
+
+        if not s.open:
+            self._draw_slime_menu_arm(cr, cx, cy, ch)
+
+        if is_notch:
+            rounded_rect_bottom(cr, cx, cy, cw, ch, r)
+        else:
+            rounded_rect(cr, cx, cy, cw, ch, r)
+        set_color(cr, t["bg"], 0.97)
+        cr.fill()
+
+        cr.save()
+        if is_notch:
+            cr.rectangle(cx, cy, cw, min(48.0, ch))
+            cr.clip()
+        else:
+            rounded_rect(cr, cx, cy, cw, min(48.0, ch), r)
+            cr.clip()
+        grad = cairo.LinearGradient(0, cy, 0, cy + 48.0)
+        grad.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.06)
+        grad.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0)
+        cr.set_source(grad)
+        cr.rectangle(cx, cy, cw, 48.0)
+        cr.fill()
+        cr.restore()
+
+        set_color(cr, t["ln"], 0.55)
+        cr.set_line_width(1.0)
+        if is_notch:
+            stroke_notch_border(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0, r)
+        else:
+            rounded_rect(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0, r)
+            cr.stroke()
+
+        if s.open:
+            self._draw_open(cr, cx, cy, cw, ch)
+        else:
+            self._draw_idle(cr, cx, cy, cw, ch)
+
+        return False
+
+    def on_motion(self, _widget, event):
+        """Melacak posisi kursor, memicu tangan slime (jika aktif), dan status hover."""
+        s = self.state
+        s.mouse_x = float(event.x)
+        s.mouse_y = float(event.y)
+        s.mouse_in = True
+
+        if not s.open and s.menu_enabled:
+            cx, cy, cw, ch = self._card_rect()
+            on_poko = (cx - 4 <= s.mouse_x <= cx + 54) and (cy <= s.mouse_y <= cy + ch)
+            on_arm = s.slime_prog > 0.1 and (cx - 56 <= s.mouse_x <= cx + 6) and (cy <= s.mouse_y <= cy + ch)
+            new_active = on_poko or on_arm
+            if new_active != s.slime_hover_active:
+                s.slime_hover_active = new_active
+                self._wake_loop()
+
+        if s.popover is not None:
+            hp = self._hit_test(s.mouse_x, s.mouse_y, "popover")
+            s.hover_id = hp["id"] if hp else None
+            return False
+
+        # Cek hitbox fixed lebih dulu (tombol tutup & tombol toast notifikasi)
+        h_fixed = self._hit_test(s.mouse_x, s.mouse_y, "fixed")
+        if h_fixed:
+            s.hover_id = h_fixed["id"]
+            return False
+
+        if s.open:
+            h1 = self._hit_test(s.mouse_x - s.view_x, s.mouse_y - s.view_y + s.scroll_y, "scroll")
+            s.hover_id = h1["id"] if h1 else None
+            return False
+
+        s.hover_id = None
+        return False
+
+    def on_leave(self, _widget, _event):
+        """Mereset status hover dan menarik tangan slime saat kursor keluar jendela."""
+        self.state.mouse_in = False
+        self.state.hover_id = None
+        if self.state.slime_hover_active:
+            self.state.slime_hover_active = False
+            self._wake_loop()
+        return False
+
+    def on_button_press(self, _widget, event):
+        """Menangani klik kiri, klik tengah (paste), dan klik kanan (edit slime cmd / tutup)."""
+        s = self.state
+        px, py = float(event.x), float(event.y)
+        cx, cy, cw, ch = self._card_rect()
+        inside_card = (cx <= px <= cx + cw) and (cy <= py <= cy + ch)
+
+        if event.button == 2 and s.input_mode is not None:
+            self._paste_from_clipboard(primary=True)
+            self._wake_loop()
+            return True
+
+        if event.button == 3 and not s.open:
+            h_idle = self._hit_test(px, py, "fixed")
+            if h_idle and h_idle.get("right_cb") is not None:
+                h_idle["right_cb"]()
+                return True
+            return False
+
+        if event.button != 1:
+            if s.popover is not None:
+                s.popover = None
+                if s.input_mode in ("wifi_pass", "app_search"):
+                    s.input_mode = None
+                self._wake_loop()
+                return True
+            if s.open:
+                s.set_open(False)
+                self._wake_loop()
+                return True
+            return False
+
+        if s.open:
+            if s.popover is not None:
+                hp = self._hit_test(px, py, "popover")
+                if hp:
+                    hp["cb"]()
+                    self._wake_loop()
+                    self.queue_draw()
+                    return True
+                s.popover = None
+                if s.input_mode in ("wifi_pass", "app_search"):
+                    s.input_mode = None
+                self._wake_loop()
+                self.queue_draw()
+                return True
+
+            # Prioritaskan layer fixed (tombol close & tombol toast notifikasi)
+            h_fixed = self._hit_test(px, py, "fixed")
+            if h_fixed:
+                h_fixed["cb"]()
+                self._wake_loop()
+                self.queue_draw()
+                return True
+
+            if s.input_mode is None:
+                h_scroll = self._hit_test(px - s.view_x, py - s.view_y + s.scroll_y, "scroll")
+                if h_scroll:
+                    h_scroll["cb"]()
+                    self._wake_loop()
+                    self.queue_draw()
+                    return True
+
+            if not inside_card:
+                s.set_open(False)
+                self._wake_loop()
+                return True
+        else:
+            h_idle = self._hit_test(px, py, "fixed")
+            if h_idle:
+                h_idle["cb"]()
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            return False
+        return False
+
+    def on_scroll(self, _widget, event):
+        """Menggulir konten panel penuh saat roda mouse diputar."""
+        s = self.state
+        if not s.open:
+            return False
+        if event.direction == Gdk.ScrollDirection.UP:
+            s.scroll_tgt = max(0.0, s.scroll_tgt - DIM["scroll_step"])
+        elif event.direction == Gdk.ScrollDirection.DOWN:
+            s.scroll_tgt = min(max(0.0, s.content_h - s.view_h), s.scroll_tgt + DIM["scroll_step"])
+        self._wake_loop()
+        return True
+
+    def on_key_press(self, _widget, event):
+        """Menangani input keyboard untuk popover, catatan, tugas, lokasi, dan Esc."""
+        s = self.state
+        keyval = event.keyval
+        keyname = Gdk.keyval_name(keyval) or ""
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+
+        if s.popover is not None:
+            if keyname == "Escape":
+                s.popover = None
+                if s.input_mode in ("wifi_pass", "app_search"):
+                    s.input_mode = None
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if s.input_mode in ("app_search", "wifi_pass"):
+                if keyname in ("Return", "KP_Enter"):
+                    self._commit_input()
+                    self._wake_loop()
+                    self.queue_draw()
+                    return True
+                if ctrl and keyname.lower() == "v":
+                    self._paste_from_clipboard()
+                    self._wake_loop()
+                    self.queue_draw()
+                    return True
+                if keyname == "BackSpace":
+                    s.input_buf = s.input_buf[:-1]
+                    self._wake_loop()
+                    self.queue_draw()
+                    return True
+                if len(keyname) == 1 and keyname.isprintable():
+                    s.input_buf += keyname
+                    self._wake_loop()
+                    self.queue_draw()
+                    return True
+
+        if s.input_mode is not None:
+            if keyname == "Escape":
+                s.input_mode = None
+                s.input_buf = ""
+                s.input_selected = False
+                s._draft_loc = None
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if keyname in ("Return", "KP_Enter"):
+                self._commit_input()
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if ctrl and keyname.lower() == "a":
+                s.input_selected = True
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if ctrl and keyname.lower() == "v":
+                self._paste_from_clipboard()
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if ctrl and keyname.lower() == "c":
+                self._copy_to_clipboard(s.input_buf)
+                return True
+            if ctrl and keyname.lower() == "x":
+                self._copy_to_clipboard(s.input_buf)
+                s.input_buf = ""
+                s.input_selected = False
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if keyname == "BackSpace":
+                if s.input_selected:
+                    s.input_buf = ""
+                    s.input_selected = False
+                else:
+                    s.input_buf = s.input_buf[:-1]
+                self._wake_loop()
+                self.queue_draw()
+                return True
+            if len(keyname) == 1 and keyname.isprintable() and not ctrl:
+                if s.input_selected:
+                    s.input_buf = ""
+                    s.input_selected = False
+                s.input_buf += keyname
+                self._wake_loop()
+                self.queue_draw()
+                return True
+
+        if keyname == "Escape" and s.open:
+            s.set_open(False)
+            self._wake_loop()
+            return True
+        return False
+
+
+# ============================================================
+# 7. ENTRY POINT
+# ============================================================
+def main():
+    """Fungsi utama untuk menjalankan jendela GTK PockyRaa."""
+    win = PockyRaaIsland()
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
