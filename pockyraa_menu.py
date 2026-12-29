@@ -57,6 +57,18 @@ ICON_CACHE_SIZE = 140  # jumlah ikon maksimum di memori
 INDEX_VERSION = 3
 
 THEMES: Dict[str, Dict[str, Tuple[float, float, float]]] = {
+    "poko": {
+        "bg": (0.071, 0.061, 0.073),
+        "sf": (0.114, 0.098, 0.114),
+        "sf2": (0.165, 0.145, 0.165),
+        "ln": (0.949, 0.663, 0.722),
+        "tx": (0.973, 0.945, 0.953),
+        "tx2": (0.788, 0.737, 0.761),
+        "tx3": (0.659, 0.596, 0.624),
+        "ac": (0.949, 0.663, 0.722),
+        "onac": (0.227, 0.059, 0.110),
+        "warn": (0.945, 0.827, 0.612),
+    },
     "mint": {
         "bg": (0.071, 0.110, 0.090), "sf": (0.102, 0.149, 0.122),
         "sf2": (0.137, 0.192, 0.157), "ln": (0.694, 0.925, 0.769),
@@ -94,7 +106,7 @@ THEMES: Dict[str, Dict[str, Tuple[float, float, float]]] = {
     },
 }
 THEME_LABELS = {
-    "mint": "Mint", "shadow": "Shadow", "gosh": "Gosh",
+    "poko": "PoKo", "mint": "Mint", "shadow": "Shadow", "gosh": "Gosh",
     "pastel": "Pastel", "neon": "Neon",
 }
 
@@ -143,7 +155,7 @@ TERMINALS: List[Tuple[str, Optional[str]]] = [
     ("konsole", "-e"), ("alacritty", "-e"), ("kitty", None), ("xterm", "-e"),
 ]
 DEFAULT_OPTS = {
-    "icon_size": 56,
+    "icon_size": 44,
     "close_on_launch": True,
     "position": "left",
     "show_recent": True,
@@ -625,7 +637,7 @@ def read_prefs_theme() -> str:
             t = line.split("=", 1)[1].strip()
             if t in THEMES:
                 return t
-    return "mint"
+    return "poko"
 
 
 def write_prefs_theme(theme: str) -> None:
@@ -706,17 +718,17 @@ window.pocky-menu { background-color: transparent; background-image: none; }
 .panel {
     background-color: $panel_bg;
     background-image: linear-gradient(180deg, $sheen, rgba(0,0,0,0) 200px);
-    border: 1px solid $line;
-    border-radius: 22px;
+    border: 1px solid $line_soft;
+    border-radius: 28px;
     box-shadow: inset 0 1px 0 $hi;
     color: $tx;
 }
 .panel.flat { border-radius: 0; }
 
 /* ---------- header ---------- */
-.header { padding: 18px 18px 10px 18px; }
+.header { padding: 12px 12px 8px 12px; }
 entry.pk-search {
-    min-height: 22px; padding: 9px 14px; border-radius: 999px;
+    min-height: 20px; padding: 7px 14px; border-radius: 999px;
     background-color: $field; background-image: none;
     border: 1px solid $line_soft; color: $tx; caret-color: $ac;
     box-shadow: none; font-size: 13.5px;
@@ -744,15 +756,15 @@ button.pk-btn.text { min-height: 0; min-width: 0; padding: 7px 14px; border-colo
 
 /* ---------- chip kategori ---------- */
 .chip-scroll, .chip-scroll viewport { background: transparent; border: none; }
-.chips { padding: 2px 18px 8px 18px; }
+.chips { padding: 0 12px 6px 12px; }
 button.chip {
     background-image: none; background-color: transparent; color: $tx2;
-    border: 1px solid $line_soft; border-radius: 999px; box-shadow: none;
+    border: 1px solid transparent; border-radius: 999px; box-shadow: none;
     text-shadow: none; padding: 4px 13px; min-height: 0; min-width: 0; font-size: 12px;
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 button.chip:hover { background-color: $hover; color: $tx; }
-button.chip.active { background-color: $ac_soft; border-color: $ac_line; color: $ac; font-weight: 600; }
+button.chip.active { background-color: $ac; border-color: $ac; color: $onac; font-weight: 600; }
 
 /* ---------- bagian & grid ---------- */
 .section { padding: 8px 24px 4px 24px; }
@@ -783,7 +795,7 @@ button.quick-card:hover { background-color: $ac_soft2; }
 .empty-desc { font-size: 12px; color: $tx3; }
 
 /* ---------- footer ---------- */
-.footer { padding: 10px 14px 12px 20px; border-top: 1px solid $line_soft; }
+.footer { padding: 8px 12px 9px 16px; border-top: 1px solid $line_soft; }
 .avatar {
     min-width: 34px; min-height: 34px; border-radius: 999px;
     background-image: linear-gradient(135deg, $ac, $ac2); color: $onac;
@@ -868,7 +880,7 @@ scrollbar slider:hover, scrollbar slider:active { background-color: $ac; }
 
 
 def generate_css(theme_name: str, flat: bool = False) -> str:
-    t = THEMES.get(theme_name, THEMES["mint"])
+    t = THEMES.get(theme_name, THEMES["poko"])
     light = sum(t["bg"]) / 3 > 0.5
     warn = t["warn"]
     values = {
@@ -999,10 +1011,10 @@ class MenuWindow(Gtk.ApplicationWindow):
             geo.width = work.width = 1920
             geo.height = work.height = 1080
         w = min(max(MIN_WIDTH, round(geo.width * WIDTH_RATIO)), work.width - 2 * MARGIN)
-        h = work.height - 2 * MARGIN
+        h = min(600, work.height - 2 * MARGIN)  # ringkas seperti panel island
         x = work.x + MARGIN if self.opts["position"] == "left" \
             else work.x + work.width - w - MARGIN
-        y = work.y + MARGIN
+        y = work.y + work.height - h - MARGIN
         self._win_w = w
         self.set_size_request(w, h)
         self.set_default_size(w, h)
@@ -1722,14 +1734,14 @@ class MenuWindow(Gtk.ApplicationWindow):
         size = self.opts["icon_size"]
         min_w = max(84, size + 30)
         cols = max(2, avail // min_w)
-        item_w = avail // cols
+        item_w = (avail - 4) // cols - 12  # margin grid dan padding tiap item
         key = (cols, item_w, size)
         if key == self._layout_key:
             return
         self._layout_key = key
         self._cols = cols
         self.cell_icon.set_fixed_size(size, size)
-        self.cell_text.set_fixed_size(item_w - 14, -1)
+        self.cell_text.set_fixed_size(item_w - 2, -1)
         self.grid.set_item_width(item_w)
         self.grid.queue_resize()
 

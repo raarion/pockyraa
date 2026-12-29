@@ -27,7 +27,8 @@ Rencana jangka panjang: Rust + Slint, lintas platform, plugin `pockyraa` (semua)
 | Pil hidup (aktivitas) | Baru, belum diuji di perangkat |
 | Input teks GTK asli | Selesai |
 | Player MPRIS + cadangan `pactl` | Selesai, kontrol perlu diuji lebih luas |
-| Menu dan dock | Warna baru dan perbaikan kecil; tata letak belum dirombak |
+| Menu | Panel ringkas maks. 600 px di bawah, chip terisi; belum diuji |
+| Dock | Kapsul lebih ramping, garis tepi halus; belum diuji |
 
 ## 4. Peta kode
 
@@ -60,12 +61,13 @@ Sandbox AI sejauh ini tidak bisa menjalankan GTK: pengujian hanya sintaks dan GT
 - Pil: lebar berubah mulus, klik tembus di kiri-kanan pil, lengan menu di posisi atas/kiri/kanan/notch.
 - Pil: charger dan baterai lemah, pengingat sholat, hitung mundur fokus, judul panjang bergeser.
 - Jendela input: fokus keyboard dan posisinya.
+- Menu: tinggi ringkas, posisi bawah, halaman pengaturan muat. Dock: kapsul di keempat arah.
 - Menu 4 kolom. Kostum PoKo di kepala. Enam pilihan tema di menu.
 
 ## 7. Antrean pekerjaan (urut prioritas)
 
 1. Perbaiki temuan uji pil hidup.
-2. Rombak tata letak menu dan dock agar senada dengan island.
+2. Lanjutkan menu (animasi, chip yang terpotong) dan dock (penanda aplikasi aktif) sesuai tangkapan layar.
 3. Halaman pengaturan: tab/modul tampil dan urutannya, isi pil, ukuran, opasitas, buka saat hover.
 4. Ekspresi PoKo mengikuti keadaan.
 5. Installer, README, tangkapan layar; uji Debian/Ubuntu.
@@ -110,4 +112,11 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Perubahan: pil melebar untuk media, fokus, sholat, charger, baterai lemah; klik membuka tab terkait; `INVENTARIS.md`.
 - Berkas: `pockyraa.py`, `INVENTARIS.md`.
 - Pengujian: sintaks dan GTK tiruan.
+- Status: menunggu uji pengguna.
+
+### P5 | 2026-12-29 | pockyraa-menu-dock.patch
+- Permintaan: melanjutkan antrean, menu dan dock senada dengan island.
+- Perubahan: menu maks. 600 px menempel bawah, jarak dirapatkan, chip aktif terisi, ikon default 44 px; dock ramping dengan garis tepi halus.
+- Berkas: `pockyraa_menu.py`, `pockyraa_dock.py`, `INVENTARIS.md`.
+- Pengujian: sintaks saja. P4 belum ada laporan hasil uji.
 - Status: menunggu uji pengguna.

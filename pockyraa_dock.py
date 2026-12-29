@@ -76,6 +76,18 @@ FAV_FILE = CACHE_DIR / "dock.txt"
 FONT_FAMILY = "Nunito"
 
 THEMES = {
+    "poko": {
+        "bg": (0.071, 0.061, 0.073),
+        "sf": (0.114, 0.098, 0.114),
+        "sf2": (0.165, 0.145, 0.165),
+        "ln": (0.949, 0.663, 0.722),
+        "tx": (0.973, 0.945, 0.953),
+        "tx2": (0.788, 0.737, 0.761),
+        "tx3": (0.659, 0.596, 0.624),
+        "ac": (0.949, 0.663, 0.722),
+        "onac": (0.227, 0.059, 0.110),
+        "warn": (0.945, 0.827, 0.612),
+    },
     "mint": {
         "bg": (0.071, 0.110, 0.090),
         "sf": (0.102, 0.149, 0.122),
@@ -160,7 +172,7 @@ DEFAULT_CONFIG = {
     "x": None,                 # None = otomatis pojok kanan bawah
     "y": None,
     "direction": "auto",       # auto | right | left | up | down
-    "fab_size": 46,            # 40 | 46 | 54
+    "fab_size": 54,            # 40 | 46 | 54
     "theme_override": "sync",  # sync | mint | shadow | gosh | pastel | neon
     "bar_pins": True,          # tampilkan app yang di-pin langsung di kapsul
     "bar_pins_max": 5,         # jumlah pin maksimum di kapsul (sisanya di flyout Favorite)
@@ -300,7 +312,7 @@ def load_pockyraa_theme() -> str:
                         return val
         except Exception:
             pass
-    return "mint"
+    return "poko"
 
 
 def load_config() -> dict:
@@ -1466,6 +1478,66 @@ def sleepy_lid(now: float) -> float:
     return 0.88 - 0.38 * ((ph - 0.78) / 0.22)
 
 
+def draw_poko_head(cr, cx, cy, w, blink=0.0, look=(0.0, 0.0), mood="idle", alpha=1.0, eye=(0.98, 0.99, 0.99)):
+    """Kepala PoKo (dari PoKo-Mascot.svg), dipusatkan di (cx, cy) selebar w piksel."""
+    def path(start, *curves):
+        cr.new_path()
+        cr.move_to(*start)
+        for c in curves:
+            if len(c) == 2:
+                cr.line_to(*c)
+            else:
+                cr.curve_to(*c)
+        cr.close_path()
+
+    def fill(rgb):
+        cr.set_source_rgba(rgb[0], rgb[1], rgb[2], alpha)
+        cr.fill()
+
+    cr.save()
+    cr.translate(cx, cy)
+    cr.scale(w / 908.0, w / 908.0)
+    cr.translate(-500.0, -478.0)
+    path((62, 635), (72, 708, 130, 776, 232, 803), (325, 819, 675, 819, 768, 803),
+         (870, 776, 928, 708, 938, 635), (900, 600), (100, 600))
+    fill((0.37, 0.07, 0.14))
+    path((296, 152), (268, 152, 242, 202, 208, 288), (194, 324, 180, 343, 155, 358),
+         (90, 398, 46, 470, 46, 568), (46, 672, 110, 755, 232, 782), (325, 798, 675, 798, 768, 782),
+         (890, 755, 954, 672, 954, 568), (954, 470, 910, 398, 845, 358), (820, 343, 806, 324, 792, 288),
+         (758, 202, 732, 152, 704, 152), (680, 152, 650, 208, 610, 266), (586, 300, 562, 308, 530, 308),
+         (470, 308), (438, 308, 414, 300, 390, 266), (350, 208, 320, 152, 296, 152))
+    cr.set_source_rgba(0.49, 0.11, 0.21, alpha)
+    cr.fill_preserve()
+    cr.set_source_rgba(0.95, 0.66, 0.72, 0.45 * alpha)  # garis tepi agar terbaca di latar gelap
+    cr.set_line_width(14)
+    cr.stroke()
+    for m in (lambda x: x, lambda x: 1000 - x):
+        path((m(218), 324), (m(232), 285, m(265), 238, m(302), 238),
+             (m(338), 238, m(378), 282, m(415), 318), (m(385), 325, m(250), 326, m(218), 324))
+        fill((0.35, 0.07, 0.14))
+    path((255, 372), (745, 372), (842, 372, 908, 438, 908, 556), (908, 674, 842, 740, 745, 740),
+         (255, 740), (158, 740, 92, 674, 92, 556), (92, 438, 158, 372, 255, 372))
+    fill((0.14, 0.145, 0.155))
+
+    for ex in (399.0, 601.0):
+        cr.save()
+        cr.translate(ex + look[0] * 900.0 / w, 557.0 + look[1] * 900.0 / w)
+        if mood == "happy":
+            cr.set_source_rgba(eye[0], eye[1], eye[2], alpha)
+            cr.set_line_width(34)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.arc(0, 34, 52, math.pi * 1.12, math.pi * 1.88)
+            cr.stroke()
+        else:
+            lid = {"sleepy": 0.22, "focus": 0.6}.get(mood, 1.0)
+            cr.scale(1.0, max(0.1, lid * (1.0 - 0.9 * blink)))
+            path((0, -81), (21, -81, 63, -12, 63, 31), (63, 61, 36, 81, 0, 81),
+                 (-36, 81, -63, 61, -63, 31), (-63, -12, -21, -81, 0, -81))
+            fill(eye)
+        cr.restore()
+    cr.restore()
+
+
 def draw_cat_eyes(cr, cx, cy, fsz, t, mood, now, look, alpha, scale, disc_col):
     """Mata robot kucing pemalas. mood 'fire' = kelopak setengah turun + pupil api membara;
     mood 'sleepy' = kelopak shutter nyaris menutup + pupil celah redup + LED standby."""
@@ -1556,7 +1628,7 @@ def draw_zzz(cr, ax, ay, fsz, t, now, alpha):
 
 def svg_badge_image(name: str, px: int):
     """Gtk.Image berisi ikon SVG custom di atas lencana membulat (untuk hasil Search tanpa ikon sistem)."""
-    t = _ICON_THEME or THEMES["mint"]
+    t = _ICON_THEME or THEMES["poko"]
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, px, px)
     cr = cairo.Context(surf)
     rounded_rect(cr, 0, 0, px, px, px * 0.28)
@@ -2543,7 +2615,7 @@ class PockyRaaFABDock(Gtk.Window):
         ov = self.cfg.get("theme_override", "sync")
         if ov in THEMES:
             return ov
-        return self.pockyraa_theme if self.pockyraa_theme in THEMES else "mint"
+        return self.pockyraa_theme if self.pockyraa_theme in THEMES else "poko"
 
     def _theme(self) -> dict:
         return THEMES[self._active_theme_name()]
@@ -3047,15 +3119,21 @@ class PockyRaaFABDock(Gtk.Window):
         p = self.expand_prog
         mascot = bool(self.cfg.get("mascot", True))
 
-        rounded_rect(cr, cap_x, cap_y + 2, cap_w, cap_h, r)
+        # Kapsul diramping di sumbu pendek saat memanjang, garis tepi halus seperti island
+        thin = 3.0 * p
+        horiz = cap_w >= cap_h
+        kx, ky = cap_x + (0 if horiz else thin), cap_y + (thin if horiz else 0)
+        kw, kh = cap_w - (0 if horiz else 2 * thin), cap_h - (2 * thin if horiz else 0)
+        r = min(kw, kh) / 2.0
+        rounded_rect(cr, kx, ky + 2, kw, kh, r)
         set_color(cr, (0, 0, 0), 0.28)
         cr.fill()
-        rounded_rect(cr, cap_x, cap_y, cap_w, cap_h, r)
-        set_color(cr, t["bg"], 0.96)
+        rounded_rect(cr, kx, ky, kw, kh, r)
+        set_color(cr, t["bg"], 0.97)
         cr.fill()
-        rounded_rect(cr, cap_x + 0.5, cap_y + 0.5, cap_w - 1, cap_h - 1, r)
-        set_color(cr, t["ac"] if p > 0.1 else t["ln"], 0.72)
-        cr.set_line_width(1.2)
+        rounded_rect(cr, kx + 0.5, ky + 0.5, kw - 1, kh - 1, r)
+        set_color(cr, t["tx"], 0.11)
+        cr.set_line_width(1.0)
         cr.stroke()
 
         # FAB: cakar (idle) -> mata PoKo (hover)
@@ -3076,7 +3154,9 @@ class PockyRaaFABDock(Gtk.Window):
             dist = math.hypot(dx, dy) or 1.0
             k = min(1.0, dist / 90.0) * 0.045 * fsz
             look = (dx / dist * k, dy / dist * k) if self.mood == "fire" else (0.0, 0.0)
-            draw_cat_eyes(cr, fcx, fcy, fsz, t, self.mood, now, look, mp, 0.78 + 0.22 * mp, disc_col)
+            draw_poko_head(cr, fcx, fcy, fsz * (0.66 + 0.18 * mp), 0.0, look,
+                           "sleepy" if self.mood == "sleepy" else "idle", mp,
+                           t["warn"] if self.mood == "fire" else (0.98, 0.99, 0.99))
             if self.mood == "sleepy" and self.bubble_prog > 0.3:
                 draw_zzz(cr, fcx + fsz * 0.30, fcy - fsz * 0.30, fsz, t, now, self.bubble_prog)
 
@@ -3106,16 +3186,19 @@ class PockyRaaFABDock(Gtk.Window):
                     continue
                 hid = f"btn:{it['id']}" if it["kind"] == "btn" else f"pin:{it['idx']}"
                 is_hov = (self.hover_id == hid) or (it["kind"] == "btn" and self.popover == it["id"])
-                cr.arc(bx, by, slot * 0.40, 0, 2 * math.pi)
+                # Ikon membesar halus saat pointer mendekat
+                near = math.hypot(self.mouse[0] - bx, self.mouse[1] - by)
+                mag = 1.0 + 0.22 * max(0.0, 1.0 - near / (slot * 1.3))
+                cr.arc(bx, by, slot * 0.37 * mag, 0, 2 * math.pi)
                 set_color(cr, t["ac"] if is_hov else t["sf2"], a)
                 cr.fill()
                 fg = t["onac"] if is_hov else t["tx"]
                 if it["kind"] == "btn":
-                    draw_icon(cr, it["icon"], bx, by, slot * 0.46, fg, t["onac"] if is_hov else t["ac"], a)
+                    draw_icon(cr, it["icon"], bx, by, slot * 0.46 * mag, fg, t["onac"] if is_hov else t["ac"], a)
                     cb = (lambda bid=it["id"]: self._on_bar_button(bid))
                     rcb = None
                 else:
-                    draw_pin_icon(cr, it["fav"], bx, by, slot * 0.52, fg, t["onac"] if is_hov else t["ac"], a)
+                    draw_pin_icon(cr, it["fav"], bx, by, slot * 0.52 * mag, fg, t["onac"] if is_hov else t["ac"], a)
                     cb = (lambda f=it["fav"]: self._launch_pin(f))
                     rcb = (lambda ev, f=it["fav"]: self._pin_menu(f, ev))
                 if a > 0.9:
@@ -3146,8 +3229,8 @@ class PockyRaaFABDock(Gtk.Window):
         set_color(cr, t["bg"], 0.98)
         cr.fill()
         rounded_rect(cr, px + 0.5, py + 0.5, pw - 1, ph - 1, 14)
-        set_color(cr, t["ac"], 0.85)
-        cr.set_line_width(1.2)
+        set_color(cr, t["tx"], 0.11)
+        cr.set_line_width(1.0)
         cr.stroke()
         draw_text(cr, title, px + 14, py + 22, size=11, bold=True, color=t["tx"])
 
@@ -3264,7 +3347,7 @@ class PockyRaaFABDock(Gtk.Window):
                 for s in (40, 46, 54)]),
             ("Tema (Sync / Manual)", 3, [
                 (f"set:th:{k}", k.capitalize(), cfg["theme_override"] == k, (lambda k=k: self._set_cfg("theme_override", k)))
-                for k in ("sync", "mint", "shadow", "gosh", "pastel", "neon")]),
+                for k in ("sync", "poko", "mint", "shadow", "gosh", "pastel", "neon")]),
             ("Tampilkan / Sembunyikan Tombol", 2, [
                 (f"set:vis:{b['id']}", f"{b['label']}: {'ON' if vis.get(b['id'], True) else 'OFF'}",
                  vis.get(b["id"], True), (lambda bid=b["id"]: self._toggle_btn_visibility(bid)))
