@@ -52,7 +52,7 @@ signal.signal(signal.SIGHUP, signal.SIG_IGN)
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk, GLib
+from gi.repository import Gtk, Gdk, GLib, Gio
 import cairo
 
 
@@ -70,18 +70,30 @@ PREFS_FILE = STATE_DIR / "prefs.txt"
 LOC_FILE = STATE_DIR / "location.txt"
 
 DIM = {
-    "open_w": 720,
-    "idle_w": 226,
-    "idle_h": 54,
+    "open_w": 600,
+    "idle_w": 232,
+    "idle_h": 36,
     "slime_pad_l": 64,
-    "open_h": 690,
+    "open_h": 500,
     "edge_gap": 10,
     "pad": 16,
-    "radius": 24,
+    "radius": 28,
     "scroll_step": 88,
 }
 
 THEMES = {
+    "poko": {
+        "bg": (0.071, 0.061, 0.073),
+        "sf": (0.114, 0.098, 0.114),
+        "sf2": (0.165, 0.145, 0.165),
+        "ln": (0.949, 0.663, 0.722),
+        "tx": (0.973, 0.945, 0.953),
+        "tx2": (0.788, 0.737, 0.761),
+        "tx3": (0.659, 0.596, 0.624),
+        "ac": (0.949, 0.663, 0.722),
+        "onac": (0.227, 0.059, 0.110),
+        "warn": (0.945, 0.827, 0.612),
+    },
     "mint": {
         "bg": (0.071, 0.110, 0.090),
         "sf": (0.102, 0.149, 0.122),
@@ -551,17 +563,68 @@ class SystemMonitor:
                     return cap.read_text().strip()
         return "AC"
 
+    def _dbus(self, name, path, iface, method, args=None):
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        return bus.call_sync(name, path, iface, method, args, None, Gio.DBusCallFlags.NONE, 400, None)
+
+    def _mpris_player(self):
+        """(nama bus, status, metadata) pemutar MPRIS; yang sedang memutar diutamakan."""
+        best = None
+        try:
+            names = self._dbus("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                               "org.freedesktop.DBus", "ListNames").unpack()[0]
+        except Exception:
+            return None
+        for name in names:
+            if not name.startswith("org.mpris.MediaPlayer2."):
+                continue
+            try:
+                props = self._dbus(name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll",
+                                   GLib.Variant("(s)", ("org.mpris.MediaPlayer2.Player",))).unpack()[0]
+            except Exception:
+                continue
+            item = (name, props.get("PlaybackStatus", "Stopped"), props.get("Metadata", {}))
+            if item[1] == "Playing":
+                return item
+            if item[1] == "Paused" and best is None:
+                best = item
+        return best
+
+    def _pulse_stream(self) -> str:
+        """Nama aplikasi yang sedang mengeluarkan suara, untuk pemutar tanpa MPRIS."""
+        out = run_cmd("LC_ALL=C pactl list sink-inputs 2>/dev/null", timeout=0.6)
+        for block in out.split("Sink Input #"):
+            if "Corked: no" in block:
+                found = re.search(r'application\.name = "(.*)"', block)
+                if found:
+                    return found.group(1)
+        return ""
+
     def refresh_media(self):
-        """Memperbarui status, judul, dan artis pemutar media lewat playerctl."""
-        st = run_cmd("playerctl status 2>/dev/null", timeout=0.6)
-        if st in ("Playing", "Paused"):
-            self.media_status = st
-            self.media_title = run_cmd("playerctl metadata title 2>/dev/null", timeout=0.6) or "Media Aktif"
-            self.media_artist = run_cmd("playerctl metadata artist 2>/dev/null", timeout=0.6)
+        """Memperbarui status, judul, dan artis dari MPRIS, lalu PulseAudio."""
+        player = self._mpris_player()
+        app = "" if player and player[1] == "Playing" else self._pulse_stream()
+        if player and not app:
+            name, status, meta = player
+            url = str(meta.get("xesam:url", ""))
+            self.media_status = status
+            self.media_title = meta.get("xesam:title") or url.rstrip("/").rsplit("/", 1)[-1] or "Media Aktif"
+            self.media_artist = ", ".join(meta.get("xesam:artist", [])) or name.split(".")[3].title()
+            self.media_bus = name
+        elif app:
+            self.media_status, self.media_title, self.media_artist = "Playing", app, "Tanpa kontrol pemutar"
+            self.media_bus = ""
         else:
-            self.media_status = "Stopped"
-            self.media_title = ""
-            self.media_artist = ""
+            self.media_status, self.media_title, self.media_artist = "Stopped", "", ""
+            self.media_bus = ""
+
+    def media_command(self, method: str):
+        """Previous, PlayPause, atau Next pada pemutar yang sedang tampil."""
+        if getattr(self, "media_bus", ""):
+            try:
+                self._dbus(self.media_bus, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", method)
+            except Exception:
+                pass
 
     def refresh(self, force: bool = False, is_open: bool = False):
         """Menyegarkan seluruh metrik sistem dengan interval adaptif (idle vs open)."""
@@ -722,12 +785,13 @@ class PockyState:
 
     def __init__(self):
         """Inisialisasi state awal dan memuat preferensi serta data lokal."""
-        self.theme = "mint"
+        self.theme = "poko"
         self.position = "top"
         self.auto_hide_fs = True
         self.city_idx = 1
         self.custom_loc = None
         self.open = False
+        self.tab = "home"
 
         # Status modul ekosistem opsional & notifikasi pintar
         self.menu_enabled = False
@@ -791,7 +855,7 @@ class PockyState:
 
     def theme_colors(self):
         """Mengembalikan palet warna RGB untuk tema yang sedang aktif."""
-        return THEMES.get(self.theme, THEMES["mint"])
+        return THEMES.get(self.theme, THEMES["poko"])
 
     def active_location(self):
         """Mengembalikan lokasi aktif (kustom atau preset kota)."""
@@ -1079,7 +1143,30 @@ def draw_text(cr: cairo.Context, text: str, x: float, y: float, size: float = 12
     set_color(cr, color, alpha)
     cr.move_to(x, y)
     cr.show_text(str(text))
+    cr.new_path()
     return ext.width
+
+
+def wrap_text(cr, text: str, width: float, size: float = 11) -> list:
+    """Membungkus teks per baris; kata yang terlalu panjang dipotong per huruf."""
+    lines = []
+    for para in text.split("\n"):
+        cur = ""
+        for word in para.split():
+            trial = f"{cur} {word}" if cur else word
+            if text_width(cr, trial, size=size) <= width:
+                cur = trial
+                continue
+            if cur:
+                lines.append(cur)
+            cur = ""
+            for ch in word:
+                if cur and text_width(cr, cur + ch, size=size) > width:
+                    lines.append(cur)
+                    cur = ""
+                cur += ch
+        lines.append(cur)
+    return lines
 
 
 def text_width(cr: cairo.Context, text: str, size: float = 12, bold: bool = False, italic: bool = False) -> float:
@@ -1164,6 +1251,66 @@ def draw_macos_menu_icon(cr: cairo.Context, cx: float, cy: float, size: float, c
     cr.restore()
 
 
+def draw_poko_head(cr, cx, cy, w, blink=0.0, look=(0.0, 0.0), mood="idle", alpha=1.0, eye=(0.98, 0.99, 0.99)):
+    """Kepala PoKo (dari PoKo-Mascot.svg), dipusatkan di (cx, cy) selebar w piksel."""
+    def path(start, *curves):
+        cr.new_path()
+        cr.move_to(*start)
+        for c in curves:
+            if len(c) == 2:
+                cr.line_to(*c)
+            else:
+                cr.curve_to(*c)
+        cr.close_path()
+
+    def fill(rgb):
+        cr.set_source_rgba(rgb[0], rgb[1], rgb[2], alpha)
+        cr.fill()
+
+    cr.save()
+    cr.translate(cx, cy)
+    cr.scale(w / 908.0, w / 908.0)
+    cr.translate(-500.0, -478.0)
+    path((62, 635), (72, 708, 130, 776, 232, 803), (325, 819, 675, 819, 768, 803),
+         (870, 776, 928, 708, 938, 635), (900, 600), (100, 600))
+    fill((0.37, 0.07, 0.14))
+    path((296, 152), (268, 152, 242, 202, 208, 288), (194, 324, 180, 343, 155, 358),
+         (90, 398, 46, 470, 46, 568), (46, 672, 110, 755, 232, 782), (325, 798, 675, 798, 768, 782),
+         (890, 755, 954, 672, 954, 568), (954, 470, 910, 398, 845, 358), (820, 343, 806, 324, 792, 288),
+         (758, 202, 732, 152, 704, 152), (680, 152, 650, 208, 610, 266), (586, 300, 562, 308, 530, 308),
+         (470, 308), (438, 308, 414, 300, 390, 266), (350, 208, 320, 152, 296, 152))
+    cr.set_source_rgba(0.49, 0.11, 0.21, alpha)
+    cr.fill_preserve()
+    cr.set_source_rgba(0.95, 0.66, 0.72, 0.45 * alpha)  # garis tepi agar terbaca di latar gelap
+    cr.set_line_width(14)
+    cr.stroke()
+    for m in (lambda x: x, lambda x: 1000 - x):
+        path((m(218), 324), (m(232), 285, m(265), 238, m(302), 238),
+             (m(338), 238, m(378), 282, m(415), 318), (m(385), 325, m(250), 326, m(218), 324))
+        fill((0.35, 0.07, 0.14))
+    path((255, 372), (745, 372), (842, 372, 908, 438, 908, 556), (908, 674, 842, 740, 745, 740),
+         (255, 740), (158, 740, 92, 674, 92, 556), (92, 438, 158, 372, 255, 372))
+    fill((0.14, 0.145, 0.155))
+
+    for ex in (399.0, 601.0):
+        cr.save()
+        cr.translate(ex + look[0] * 900.0 / w, 557.0 + look[1] * 900.0 / w)
+        if mood == "happy":
+            cr.set_source_rgba(eye[0], eye[1], eye[2], alpha)
+            cr.set_line_width(34)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.arc(0, 34, 52, math.pi * 1.12, math.pi * 1.88)
+            cr.stroke()
+        else:
+            lid = {"sleepy": 0.22, "focus": 0.6}.get(mood, 1.0)
+            cr.scale(1.0, max(0.1, lid * (1.0 - 0.9 * blink)))
+            path((0, -81), (21, -81, 63, -12, 63, 31), (63, 61, 36, 81, 0, 81),
+                 (-36, 81, -63, 61, -63, 31), (-63, -12, -21, -81, 0, -81))
+            fill(eye)
+        cr.restore()
+    cr.restore()
+
+
 def draw_poko(cr: cairo.Context, state: PockyState, cx: float, cy: float, size: float):
     """Menggambar maskot Poko dengan mata mengikuti kursor, animasi kedip, dan aksesori."""
     t = state.theme_colors()
@@ -1183,89 +1330,38 @@ def draw_poko(cr: cairo.Context, state: PockyState, cx: float, cy: float, size: 
     cr.translate(cx, cy)
     cr.rotate(sway_angle)
 
-    # Badan & telinga
-    bw, bh = 70.0 * s, 60.0 * s
-    bx, by = -bw / 2.0, -bh / 2.0 + 6.0 * s
-    rounded_rect(cr, bx, by, bw, bh, 22.0 * s)
-    set_color(cr, t["ac"])
-    cr.fill()
-
-    for side in (-1.0, 1.0):
-        ex = side * 18.0 * s
-        ey = by + 4.0 * s
-        cr.arc(ex, ey, 8.0 * s, 0.0, 2.0 * math.pi)
-        set_color(cr, t["ac"])
-        cr.fill()
-        cr.arc(ex, ey + 1.0 * s, 4.0 * s, 0.0, 2.0 * math.pi)
-        set_color(cr, t["sf2"])
-        cr.fill()
-
-    # Pelacakan kursor untuk pupil mata
-    ox, oy = 0.0, 0.0
+    look = (0.0, 0.0)
     if state.mouse_in:
-        dx = state.mouse_x - cx
-        dy = state.mouse_y - cy
+        dx, dy = state.mouse_x - cx, state.mouse_y - cy
         dist = math.hypot(dx, dy) + 1e-4
         k = min(dist / (75.0 * s), 1.0) * 3.0 * s
-        ox = (dx / dist) * k
-        oy = (dy / dist) * k
-
-    eye_w = 9.0 * s
-    eye_h = max(1.5 * s, 16.0 * s * (1.0 - 0.88 * state.blink_phase))
-    eye_gap = 13.0 * s
-    eye_y = -eye_h / 2.0 - 2.0 * s
-
-    for side in (-1.0, 1.0):
-        ex = (side * eye_gap - (eye_w if side < 0 else 0.0)) + ox
-        rounded_rect(cr, ex, eye_y + oy, eye_w, eye_h, eye_w / 2.0)
-        set_color(cr, t["bg"])
-        cr.fill()
-        if eye_h > 5.0 * s:
-            cr.arc(ex + eye_w * 0.65, eye_y + oy + eye_h * 0.3, 1.7 * s, 0.0, 2.0 * math.pi)
-            set_color(cr, t["tx"], 0.85)
-            cr.fill()
-
-    # Pipi
-    for side in (-1.0, 1.0):
-        cr.arc(side * 22.0 * s, 6.0 * s, 3.2 * s, 0.0, 2.0 * math.pi)
-        set_color(cr, t["sf2"])
-        cr.fill()
-
-    # Mulut sesuai mood
-    cr.set_line_width(2.0 * s)
-    cr.set_line_cap(cairo.LINE_CAP_ROUND)
-    set_color(cr, t["bg"])
+        look = (dx / dist * k, dy / dist * k)
+    hour = time.localtime().tm_hour
     if state.poko_mood == "happy" or state.poko_bounce > 0.25:
-        cr.arc(0.0, 5.0 * s, 8.5 * s, 0.1 * math.pi, 0.9 * math.pi)
-        cr.stroke()
+        mood = "happy"
     elif state.focus_run:
-        cr.move_to(-5.0 * s, 9.0 * s)
-        cr.line_to(5.0 * s, 9.0 * s)
-        cr.stroke()
+        mood = "focus"
+    elif (hour >= 22 or hour < 5) and not state.mouse_in:
+        mood = "sleepy"
     else:
-        cr.arc(0.0, 8.0 * s, 7.0 * s, 0.15 * math.pi, 0.85 * math.pi)
-        cr.stroke()
+        mood = "idle"
+    draw_poko_head(cr, 0.0, 0.0, 105.0 * s, state.blink_phase, look, mood)
+    by = -20.0 * s  # dahi di antara dua telinga
+    cs, ey = 1.0, 9.0 * s
 
     # Aksesori
     if acc == "kopiah":
-        kp_w, kp_h = 78.0 * s, 16.0 * s
-        kp_x, kp_y = -kp_w / 2.0, by - 6.0 * s
-        rounded_rect(cr, kp_x, kp_y, kp_w, kp_h, 8.0 * s)
+        rounded_rect(cr, -22.0 * s, by - 13.0 * s, 44.0 * s, 16.0 * s, 7.0 * s)
         set_color(cr, (0.97, 0.97, 0.95))
         cr.fill()
-        cr.set_line_width(2.0 * s)
-        set_color(cr, (0.82, 0.82, 0.80))
-        cr.move_to(kp_x, kp_y + kp_h)
-        cr.line_to(kp_x + kp_w, kp_y + kp_h)
-        cr.stroke()
     elif acc == "headset":
         cr.set_line_width(4.0 * s)
         cr.set_line_cap(cairo.LINE_CAP_ROUND)
         set_color(cr, t["tx2"])
-        cr.arc(0.0, by + 6.0 * s, 34.0 * s, math.pi * 1.05, math.pi * 1.95)
+        cr.arc(0.0, 8.0 * s, 48.0 * s, math.pi * 1.08, math.pi * 1.92)
         cr.stroke()
         for side in (-1.0, 1.0):
-            cup_x = -38.0 * s if side < 0 else 26.0 * s
+            cup_x = -55.0 * s if side < 0 else 43.0 * s
             rounded_rect(cr, cup_x, -8.0 * s, 12.0 * s, 18.0 * s, 4.0 * s)
             set_color(cr, t["ac"])
             cr.fill()
@@ -1279,17 +1375,13 @@ def draw_poko(cr: cairo.Context, state: PockyState, cx: float, cy: float, size: 
         cr.fill()
     elif acc == "kacamata":
         cr.set_line_width(2.0 * s)
-        set_color(cr, t["tx2"])
-        cr.arc(-14.0 * s, -2.0 * s, 11.0 * s, 0.0, 2.0 * math.pi)
+        set_color(cr, t["warn"])
+        for side in (-1.0, 1.0):
+            cr.new_sub_path()
+            cr.arc(side * 12.0 * s, ey, 11.0 * s, 0.0, 2.0 * math.pi)
         cr.stroke()
-        cr.arc(14.0 * s, -2.0 * s, 11.0 * s, 0.0, 2.0 * math.pi)
-        cr.stroke()
-        cr.move_to(-3.0 * s, -2.0 * s)
-        cr.line_to(3.0 * s, -2.0 * s)
-        cr.move_to(-25.0 * s, -2.0 * s)
-        cr.line_to(-34.0 * s, -4.0 * s)
-        cr.move_to(25.0 * s, -2.0 * s)
-        cr.line_to(34.0 * s, -4.0 * s)
+        cr.move_to(-1.5 * s, ey)
+        cr.line_to(1.5 * s, ey)
         cr.stroke()
     elif acc == "pita":
         px, py = -18.0 * s, by - 2.0 * s
@@ -1307,7 +1399,7 @@ def draw_poko(cr: cairo.Context, state: PockyState, cx: float, cy: float, size: 
         cr.arc(px, py, 4.0 * s, 0.0, 2.0 * math.pi)
         cr.fill()
     elif acc == "kupluk":
-        kp_w, kp_h = 80.0 * s, 26.0 * s
+        kp_w, kp_h = 52.0 * s, 22.0 * s
         kp_x, kp_y = -kp_w / 2.0, by - 12.0 * s
         cr.save()
         rounded_rect(cr, kp_x, kp_y, kp_w, kp_h, 14.0 * s)
@@ -1653,6 +1745,119 @@ class PockyRaaIsland(Gtk.Window):
         s.input_selected = True
         self.grab_focus()
 
+    INPUT_TITLES = {
+        "notes": "Catatan cepat", "todo_add": "Tugas baru", "wifi_pass": "Kata sandi Wi-Fi",
+        "app_search": "Cari aplikasi", "loc_name": "Lokasi 1/6: kota atau tempat",
+        "loc_kec": "Lokasi 2/6: kecamatan (atau -)", "loc_kab": "Lokasi 3/6: kabupaten atau kota",
+        "loc_lat": "Lokasi 4/6: latitude", "loc_lon": "Lokasi 5/6: longitude",
+        "loc_tz": "Lokasi 6/6: zona waktu (mis. 7)",
+    }
+
+    def _sync_editor(self):
+        """Membuka, mengganti, atau menutup jendela input sesuai `input_mode`."""
+        mode = self.state.input_mode
+        if mode == getattr(self, "_editor_mode", None):
+            return
+        old = getattr(self, "_editor", None)
+        self._editor, self._editor_mode = None, mode
+        if old is not None:
+            old.destroy()
+        if mode is not None:
+            self._editor = self._build_editor(mode)
+
+    def _build_editor(self, mode: str):
+        s = self.state
+        t = s.theme_colors()
+        hexc = lambda c: "#%02x%02x%02x" % tuple(int(v * 255) for v in c[:3])
+        css = Gtk.CssProvider()
+        css.load_from_data((
+            f".raa-edit {{ background: {hexc(t['bg'])}; border: 1px solid {hexc(t['sf2'])}; }}"
+            f".raa-edit label {{ color: {hexc(t['tx2'])}; font-weight: bold; }}"
+            f".raa-edit entry, .raa-edit textview text {{ background: {hexc(t['sf'])}; color: {hexc(t['tx'])}; caret-color: {hexc(t['ac'])}; }}"
+            f".raa-edit entry {{ border: 1px solid {hexc(t['sf2'])}; border-radius: 10px; padding: 8px 10px; }}"
+            f".raa-edit entry:focus {{ border-color: {hexc(t['ac'])}; }}"
+            f".raa-edit button {{ background: {hexc(t['sf2'])}; color: {hexc(t['tx'])}; border: none; border-radius: 10px; padding: 6px 16px; }}"
+            f".raa-edit button.save {{ background: {hexc(t['ac'])}; color: {hexc(t['onac'])}; }}"
+        ).encode())
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        win = Gtk.Window(title="PockyRaa")
+        win.set_decorated(False)
+        win.set_keep_above(True)
+        win.set_skip_taskbar_hint(True)
+        win.set_transient_for(self)
+        win.set_default_size(380, -1)
+        win.get_style_context().add_class("raa-edit")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_border_width(14)
+        win.add(box)
+        box.pack_start(Gtk.Label(label=self.INPUT_TITLES.get(mode, "Input"), xalign=0), False, False, 0)
+
+        if mode == "notes":
+            view = Gtk.TextView()
+            view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            view.set_left_margin(10)
+            view.set_right_margin(10)
+            view.set_top_margin(8)
+            buf = view.get_buffer()
+            buf.set_text(s.input_buf)
+            read = lambda: buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_size_request(-1, 110)
+            scroll.add(view)
+            box.pack_start(scroll, True, True, 0)
+            field = view
+        else:
+            field = Gtk.Entry()
+            field.set_text(s.input_buf)
+            field.set_visibility(mode != "wifi_pass")
+            read = field.get_text
+
+            def live(_entry):
+                s.input_buf = field.get_text()
+                self.queue_draw()
+            field.connect("changed", live)
+            box.pack_start(field, False, False, 0)
+
+        def save(*_):
+            s.input_buf = read()
+            self._commit_input()
+            self.queue_draw()
+            self._wake_loop()
+
+        def cancel(*_):
+            s.input_mode, s.input_buf = None, ""
+            self._wake_loop()
+            return True
+
+        def key(_w, ev):
+            if ev.keyval == Gdk.KEY_Escape:
+                return cancel()
+            enter = ev.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
+            if enter and (mode != "notes" or ev.state & Gdk.ModifierType.CONTROL_MASK):
+                save()
+                return True
+            return False
+
+        row = Gtk.Box(spacing=8)
+        ok = Gtk.Button(label="Simpan (Ctrl+Enter)" if mode == "notes" else "OK")
+        ok.get_style_context().add_class("save")
+        ok.connect("clicked", save)
+        no = Gtk.Button(label="Batal")
+        no.connect("clicked", cancel)
+        row.pack_end(ok, False, False, 0)
+        row.pack_end(no, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        win.connect("key-press-event", key)
+        win.connect("delete-event", cancel)
+
+        px, py = self.get_position()
+        win.move(px + max(0, (self.win_w - 380) // 2), py + int(s.cur_h) + DIM["edge_gap"] + 8)
+        win.show_all()
+        win.present()
+        field.grab_focus()
+        return win
+
     def _commit_input(self):
         """Menyimpan atau memproses isi buffer sesuai `input_mode` saat Enter ditekan."""
         s = self.state
@@ -1744,6 +1949,9 @@ class PockyRaaIsland(Gtk.Window):
         self._last_tick = now_m
         s = self.state
         s.anim_t += dt
+        self._sync_editor()
+        if s.open:
+            s.tgt_h = self._panel_h()
 
         if now_m - self._last_fs_check > 1.0:
             self._last_fs_check = now_m
@@ -1785,9 +1993,19 @@ class PockyRaaIsland(Gtk.Window):
         if abs(slime_tgt - s.slime_prog) < 0.005:
             s.slime_prog = slime_tgt
 
-        lerp_sz = 1.0 - math.exp(-15.0 * dt)
-        s.cur_w += (s.tgt_w - s.cur_w) * lerp_sz
-        s.cur_h += (s.tgt_h - s.cur_h) * lerp_sz
+        # Morph pegas: kecepatan dipertahankan saat target berubah di tengah jalan
+        for cur, tgt, vel in (("cur_w", "tgt_w", "vel_w"), ("cur_h", "tgt_h", "vel_h")):
+            x, v, goal = getattr(s, cur), getattr(s, vel, 0.0), getattr(s, tgt)
+            left = min(dt, 0.1)
+            while left > 0:
+                h = min(left, 1.0 / 120.0)
+                v += (320.0 * (goal - x) - 28.0 * v) * h
+                x += v * h
+                left -= h
+            if abs(goal - x) < 0.5 and abs(v) < 8.0:
+                x, v = goal, 0.0
+            setattr(s, cur, x)
+            setattr(s, vel, v)
 
         lerp_sc = 1.0 - math.exp(-18.0 * dt)
         s.scroll_y += (s.scroll_tgt - s.scroll_y) * lerp_sc
@@ -1803,6 +2021,8 @@ class PockyRaaIsland(Gtk.Window):
             or s.sys.media_status == "Playing"
             or abs(s.tgt_w - s.cur_w) > 0.5
             or abs(s.tgt_h - s.cur_h) > 0.5
+            or getattr(s, "vel_w", 0.0) != 0.0
+            or getattr(s, "vel_h", 0.0) != 0.0
             or abs(slime_tgt - s.slime_prog) > 0.005
             or s.slime_prog > 0.01
             or s.module_notice is not None
@@ -1816,11 +2036,6 @@ class PockyRaaIsland(Gtk.Window):
         """Menggambar header tiap bagian beserta tombol aksi opsional di kanan."""
         t = self.state.theme_colors()
         draw_text(cr, title, 18, y + 20, size=11, bold=True, color=t["tx2"])
-        set_color(cr, t["ln"], 0.6)
-        cr.set_line_width(1.2)
-        cr.move_to(18, y + 28)
-        cr.line_to(44, y + 28)
-        cr.stroke()
 
         if right_label and right_cb:
             rw = text_width(cr, right_label, size=10, bold=True) + 20
@@ -1897,42 +2112,23 @@ class PockyRaaIsland(Gtk.Window):
         now = datetime.now()
         mid_y = cy + ch / 2.0
 
-        poko_cx = cx + 28
-        draw_poko(cr, s, poko_cx, mid_y + 1.0, 40)
+        draw_poko(cr, s, cx + 24, mid_y + 1.0, 25)
         self._add_hitbox(
-            cx + 6, cy + 4, 42, ch - 8,
+            cx + 6, cy + 2, 36, ch - 4,
             lambda: (s.trigger_poko_react("happy"), s.set_open(True)),
             "idle:poko", layer="fixed"
         )
+        draw_text(cr, now.strftime("%H:%M"), cx + cw / 2.0, mid_y + 5, size=12, bold=True,
+                  color=t["tx"], align="center")
 
-        clk = now.strftime("%H:%M")
-        clk_x = cx + 54
-        clk_w = draw_text(cr, clk, clk_x, mid_y + 5, size=13, bold=True, color=t["tx"])
-
-        wd_idx = (now.weekday() + 1) % 7
-        date_str = f"{WEEKDAY_SHORT[wd_idx]}, {now.day} {MONTH_SHORT[now.month - 1]} {now.year % 100:02d}"
-        draw_text(cr, date_str, clk_x + clk_w + 5, mid_y + 4, size=7, color=t["tx2"])
-
-        ind_cx = cx + cw - 12
         if s.sys.media_status == "Playing":
             for b in range(3):
-                bh = 5.0 + abs(math.sin(s.anim_t * 7.0 + b * 1.4)) * 10.0
-                bx = ind_cx - 10 + b * 4.5
-                by = cy + (ch - bh) / 2.0
-                rounded_rect(cr, bx, by, 2.8, bh, 1.4)
+                bh = 4.0 + abs(math.sin(s.anim_t * 7.0 + b * 1.4)) * 9.0
+                rounded_rect(cr, cx + cw - 76 + b * 4.0, mid_y - bh / 2.0, 2.4, bh, 1.2)
                 set_color(cr, t["ac"])
                 cr.fill()
-        else:
-            pulse = 0.5 + 0.5 * math.sin(s.anim_t * 3.0)
-            cr.arc(ind_cx, mid_y, 4.0, 0.0, 2 * math.pi)
-            set_color(cr, t["ac"], 0.45 + 0.55 * pulse)
-            cr.fill()
-
-        bat_x = cx + cw - 42
-        draw_battery_icon(cr, bat_x, mid_y, 17.0, 9.0, s.sys.bat, t)
-
-        wifi_cx = cx + cw - 62
-        draw_wifi_icon(cr, wifi_cx, mid_y, 12.0, s.sys.wifi, t)
+        draw_wifi_icon(cr, cx + cw - 50, mid_y, 11.0, s.sys.wifi, t)
+        draw_battery_icon(cr, cx + cw - 29, mid_y, 15.0, 8.0, s.sys.bat, t)
 
         self._add_hitbox(cx, cy, cw, ch, lambda: s.set_open(True), "idle:open", layer="fixed")
 
@@ -2091,9 +2287,9 @@ class PockyRaaIsland(Gtk.Window):
         btn_y = my + 66
         bw = (col_w - 24 - 12) / 3.0
         for idx, (lbl, cmd) in enumerate((
-            ("Prev", "playerctl previous"),
-            ("Jeda" if s.sys.media_status == "Playing" else "Play", "playerctl play-pause"),
-            ("Next", "playerctl next"),
+            ("Prev", "Previous"),
+            ("Jeda" if s.sys.media_status == "Playing" else "Play", "PlayPause"),
+            ("Next", "Next"),
         )):
             bx = mx + 12 + idx * (bw + 6)
             rounded_rect(cr, bx, btn_y, bw, 22, 7)
@@ -2105,7 +2301,7 @@ class PockyRaaIsland(Gtk.Window):
             )
             self._add_hitbox(
                 bx, btn_y, bw, 22,
-                lambda c=cmd: (spawn_detached(c), GLib.timeout_add(300, lambda: (s.sys.refresh_media(), False)[1])),
+                lambda c=cmd: (s.sys.media_command(c), GLib.timeout_add(300, lambda: (s.sys.refresh_media(), False)[1])),
                 f"media:{idx}"
             )
 
@@ -2192,7 +2388,7 @@ class PockyRaaIsland(Gtk.Window):
         p_name, p_mins, times = s.next_prayer()
         loc = s.active_location()
 
-        self._section_header(cr, y, w, "Jadwal Sholat", "✎ Lokasi", self._start_location_wizard, "loc:edit")
+        self._section_header(cr, y, w, "Jadwal Sholat", "Ubah lokasi", self._start_location_wizard, "loc:edit")
 
         loc_parts = [loc.get("name", "")]
         if loc.get("kec") and loc["kec"] not in ("", "-"):
@@ -2269,9 +2465,10 @@ class PockyRaaIsland(Gtk.Window):
         cr.stroke()
 
         frac = max(0.0, min(1.0, 1.0 - (s.focus_left / max(1, s.focus_tot))))
-        set_color(cr, t["ac"])
-        cr.arc(rcx, rcy, rr, -math.pi / 2.0, -math.pi / 2.0 + 2.0 * math.pi * frac)
-        cr.stroke()
+        if frac > 0.0:
+            set_color(cr, t["ac"])
+            cr.arc(rcx, rcy, rr, -math.pi / 2.0, -math.pi / 2.0 + 2.0 * math.pi * frac)
+            cr.stroke()
 
         m_left = max(0, s.focus_left // 60)
         s_left = max(0, s.focus_left % 60)
@@ -2402,33 +2599,22 @@ class PockyRaaIsland(Gtk.Window):
             s.input_selected = False
             self.grab_focus()
 
-        self._section_header(cr, y, w, "Catatan Cepat", "✎ Edit / Paste", edit_notes, "notes:edit")
+        self._section_header(cr, y, w, "Catatan Cepat", "Ubah", edit_notes, "notes:edit")
 
-        bx, by, bw, bh = 18, y + 38, w - 36, 86
+        bx, by, bw, bh = 18, y + 38, w - 36, self._notes_box_h()
         rounded_rect(cr, bx, by, bw, bh, 12)
         set_color(cr, t["sf"])
         cr.fill()
         self._add_hitbox(bx, by, bw, bh, edit_notes, "notes:box")
 
-        raw = (s.input_buf + "_") if s.input_mode == "notes" else s.notes.strip()
-        if not raw:
-            draw_text(cr, "(kosong — klik kotak ini untuk mengetik atau Ctrl+V)", bx + 12, by + 22, size=10, italic=True, color=t["tx3"])
+        lines = self._notes_lines()
+        if not lines:
+            draw_text(cr, "(kosong, klik untuk menulis)", bx + 12, by + 22, size=10, italic=True, color=t["tx3"])
             return
-
-        words = raw.split()
-        lines = []
-        cur = ""
-        for wd in words:
-            trial = wd if not cur else f"{cur} {wd}"
-            if text_width(cr, trial, size=11) > bw - 24:
-                lines.append(cur)
-                cur = wd
-            else:
-                cur = trial
-        if cur:
-            lines.append(cur)
-
-        for i, ln in enumerate(lines[:3]):
+        shown = lines[:10]
+        if len(lines) > 10:
+            shown[-1] += " …"
+        for i, ln in enumerate(shown):
             draw_text(cr, ln, bx + 12, by + 22 + i * 18, size=11, color=t["tx"])
 
         cp_w = 50
@@ -2493,8 +2679,9 @@ class PockyRaaIsland(Gtk.Window):
         t = s.theme_colors()
         self._section_header(cr, y, w, "Tema, Posisi & Modul Ekosistem")
 
-        # Baris 1: 5 tombol tema
+        # Baris 1: tombol tema
         items = [
+            ("poko", "PoKo", THEMES["poko"]["ac"]),
             ("mint", "Mint", THEMES["mint"]["ac"]),
             ("shadow", "Shadow", THEMES["shadow"]["ac"]),
             ("gosh", "Gosh", THEMES["gosh"]["ac"]),
@@ -2586,9 +2773,79 @@ class PockyRaaIsland(Gtk.Window):
                 hid
             )
 
+    TABS = (
+        ("home", "Beranda", ("actionbar", "greeting", "mediashelf")),
+        ("day", "Jadwal", ("calendar", "prayer")),
+        ("focus", "Fokus", ("focus", "water")),
+        ("notes", "Catatan", ("todos", "notes")),
+        ("tools", "Alat", ("quickcmd", "system")),
+        ("look", "Gaya", ("appearance",)),
+    )
+    TAB_H = 46
+
+    def _set_tab(self, key: str):
+        s = self.state
+        s.tab, s.scroll_y, s.scroll_tgt, s.popover = key, 0.0, 0.0, None
+        self._wake_loop()
+
+    def _step_tab(self, step: int):
+        keys = [k for k, _, _ in self.TABS]
+        self._set_tab(keys[(keys.index(self.state.tab) + step) % len(keys)])
+
+    def _panel_h(self) -> float:
+        """Tinggi panel mengikuti isi tab aktif, dibatasi DIM["open_h"]."""
+        s = self.state
+        if s.popover or s.module_notice is not None:
+            return float(DIM["open_h"])
+        body = sum(h for _, h, _ in self._sections())
+        return float(min(DIM["open_h"], 2 * DIM["pad"] + self.TAB_H + body + 8))
+
+    def _draw_tabs(self, cr: cairo.Context, cx: float, cy: float, cw: float):
+        s = self.state
+        t = s.theme_colors()
+        x, y, h, close = cx + 14, cy + 12, 32, 32
+        w = cw - 28 - close - 8
+        rounded_rect(cr, x, y, w, h, h / 2.0)
+        set_color(cr, t["sf"])
+        cr.fill()
+        item = w / len(self.TABS)
+        for i, (key, label, _) in enumerate(self.TABS):
+            ix, active, hb = x + i * item, s.tab == key, f"tab:{key}"
+            if active or s.hover_id == hb:
+                rounded_rect(cr, ix + 3, y + 3, item - 6, h - 6, (h - 6) / 2.0)
+                set_color(cr, t["ac"] if active else t["sf2"])
+                cr.fill()
+            draw_text(cr, label, ix + item / 2.0, y + 21, size=10, bold=True,
+                      color=t["onac"] if active else t["tx2"], align="center")
+            self._add_hitbox(ix, y, item, h, lambda k=key: self._set_tab(k), hb, layer="fixed")
+        bx = cx + cw - 14 - close
+        hov = s.hover_id == "close"
+        rounded_rect(cr, bx, y, close, close, close / 2.0)
+        set_color(cr, t["ac"] if hov else t["sf"])
+        cr.fill()
+        set_color(cr, t["onac"] if hov else t["tx2"])
+        cr.set_line_width(1.6)
+        for dx in (-1, 1):
+            cr.move_to(bx + close / 2.0 - 4.5 * dx, y + close / 2.0 - 4.5)
+            cr.line_to(bx + close / 2.0 + 4.5 * dx, y + close / 2.0 + 4.5)
+            cr.stroke()
+        self._add_hitbox(bx, y, close, close, lambda: s.set_open(False), "close", layer="fixed")
+
+    def _notes_lines(self) -> list:
+        raw = self.state.notes.strip()
+        key = (raw, DIM["open_w"])
+        if getattr(self, "_notes_cache", (None, None))[0] != key:
+            cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1))
+            width = DIM["open_w"] - 2 * DIM["pad"] - 60
+            self._notes_cache = (key, wrap_text(cr, raw, width) if raw else [])
+        return self._notes_cache[1]
+
+    def _notes_box_h(self) -> int:
+        return max(86, 22 + 18 * min(10, len(self._notes_lines())) + 28)
+
     def _sections(self):
         """Daftar terurut seluruh bagian UI beserta tinggi masing-masing (piksel)."""
-        return [
+        every = [
             ("actionbar", 52, self._draw_actionbar),
             ("greeting", 130, self._draw_greeting),
             ("mediashelf", 110, self._draw_media_and_shelf),
@@ -2598,10 +2855,12 @@ class PockyRaaIsland(Gtk.Window):
             ("focus", 202, self._draw_focus),
             ("water", 90, self._draw_water),
             ("todos", 42 + max(1, len(self.state.todos)) * 34, self._draw_todos),
-            ("notes", 136, self._draw_notes),
+            ("notes", 50 + self._notes_box_h(), self._draw_notes),
             ("system", 146, self._draw_system),
             ("appearance", 166, self._draw_appearance_and_pos),
         ]
+        wanted = next(ids for key, _, ids in self.TABS if key == self.state.tab)
+        return [sec for sec in every if sec[0] in wanted]
 
     def _draw_wifi_popover(self, cr: cairo.Context, cx: float, cy: float, cw: float):
         """Menggambar popover pengaturan dan pemindaian jaringan Wi-Fi."""
@@ -2814,12 +3073,12 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         t = s.theme_colors()
         pad = float(DIM["pad"])
-        vx, vy = cx + pad, cy + pad
-        vw, vh = cw - 2.0 * pad, ch - 2.0 * pad
+        vx, vy = cx + pad, cy + pad + self.TAB_H
+        vw, vh = max(1.0, cw - 2.0 * pad), max(1.0, ch - 2.0 * pad - self.TAB_H)
         s.view_x, s.view_y, s.view_w, s.view_h = vx, vy, vw, vh
 
         secs = self._sections()
-        s.content_h = sum(sh for _, sh, _ in secs) + 16.0
+        s.content_h = sum(sh for _, sh, _ in secs) + 8.0
         max_scroll = max(0.0, s.content_h - vh)
         s.scroll_tgt = max(0.0, min(max_scroll, s.scroll_tgt))
         s.scroll_y = max(0.0, min(max_scroll, s.scroll_y))
@@ -2836,37 +3095,12 @@ class PockyRaaIsland(Gtk.Window):
             cur_y += sh
 
         cr.restore()
+        self._draw_tabs(cr, cx, cy, cw)
 
         if s.popover == "wifi":
             self._draw_wifi_popover(cr, cx, cy, cw)
         elif s.popover == "launcher":
             self._draw_launcher_popover(cr, cx, cy, cw)
-        elif s.input_mode is not None:
-            prompts = {
-                "notes": "Edit Catatan Cepat (Ctrl+V tempel · Enter simpan · Esc batal)",
-                "todo_add": "Tambah Tugas Baru (Ctrl+V tempel · Enter simpan · Esc batal)",
-                "loc_name": "Lokasi 1/6: Nama Kota / Tempat",
-                "loc_kec": "Lokasi 2/6: Kecamatan (atau '-')",
-                "loc_kab": "Lokasi 3/6: Kabupaten / Kota",
-                "loc_lat": "Lokasi 4/6: Latitude (mis. -6.08)",
-                "loc_lon": "Lokasi 5/6: Longitude (mis. 106.92)",
-                "loc_tz": "Lokasi 6/6: Zona Waktu / TZ (mis. 7 atau 8)",
-            }
-            box_w = vw - 36
-            box_h = 84
-            bx = vx + 18
-            by = vy + max(16.0, vh / 2.0 - box_h / 2.0)
-            rounded_rect(cr, bx, by, box_w, box_h, 14)
-            set_color(cr, t["bg"])
-            cr.fill()
-            rounded_rect(cr, bx, by, box_w, box_h, 14)
-            set_color(cr, t["ac"])
-            cr.set_line_width(1.6)
-            cr.stroke()
-            draw_text(cr, prompts.get(s.input_mode, "Input"), bx + 14, by + 22, size=10, bold=True, color=t["tx2"])
-            disp_buf = f"[{s.input_buf}]" if s.input_selected and s.input_buf else f"{s.input_buf}_"
-            draw_text(cr, disp_buf[-56:], bx + 14, by + 50, size=14, bold=True, color=t["tx"])
-            draw_text(cr, "Mendukung Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+X", bx + 14, by + 70, size=9, color=t["tx3"])
 
         # Kartu notifikasi modul pintar (bila modul belum terpasang)
         if s.module_notice is not None:
@@ -2887,16 +3121,6 @@ class PockyRaaIsland(Gtk.Window):
             set_color(cr, t["ac"])
             cr.fill()
 
-        # Tombol tutup (x) di pojok kanan atas
-        cb_sz = 26
-        cb_x = cx + cw - cb_sz - 10
-        cb_y = cy + 10
-        is_cb_hov = (s.hover_id == "close")
-        rounded_rect(cr, cb_x, cb_y, cb_sz, cb_sz, 8)
-        set_color(cr, t["ac"] if is_cb_hov else t["sf2"])
-        cr.fill()
-        draw_text(cr, "x", cb_x + cb_sz / 2.0, cb_y + 17, size=12, bold=True, color=t["onac"] if is_cb_hov else t["tx"], align="center")
-        self._add_hitbox(cb_x, cb_y, cb_sz, cb_sz, lambda: s.set_open(False), "close", layer="fixed")
 
     # ----------------------------------------------------------
     # 6D. Event Handler GTK (Draw, Mouse, Scroll, Keyboard, DnD)
@@ -2975,7 +3199,7 @@ class PockyRaaIsland(Gtk.Window):
         cr.fill()
         cr.restore()
 
-        set_color(cr, t["ln"], 0.55)
+        set_color(cr, t["tx"], 0.11)
         cr.set_line_width(1.0)
         if is_notch:
             stroke_notch_border(cr, cx + 0.5, cy + 0.5, cw - 1.0, ch - 1.0, r)
@@ -3116,6 +3340,9 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         if not s.open:
             return False
+        if event.y < s.view_y and event.direction in (Gdk.ScrollDirection.UP, Gdk.ScrollDirection.DOWN):
+            self._step_tab(-1 if event.direction == Gdk.ScrollDirection.UP else 1)
+            return True
         if event.direction == Gdk.ScrollDirection.UP:
             s.scroll_tgt = max(0.0, s.scroll_tgt - DIM["scroll_step"])
         elif event.direction == Gdk.ScrollDirection.DOWN:
@@ -3126,6 +3353,9 @@ class PockyRaaIsland(Gtk.Window):
     def on_key_press(self, _widget, event):
         """Menangani input keyboard untuk popover, catatan, tugas, lokasi, dan Esc."""
         s = self.state
+        if s.open and s.input_mode is None and event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
+            self._step_tab(-1 if event.keyval == Gdk.KEY_Left else 1)
+            return True
         keyval = event.keyval
         keyname = Gdk.keyval_name(keyval) or ""
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
