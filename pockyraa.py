@@ -72,6 +72,7 @@ LOC_FILE = STATE_DIR / "location.txt"
 DIM = {
     "open_w": 600,
     "idle_w": 232,
+    "pill_max": 360,      # lebar terbesar pil saat ada aktivitas
     "idle_h": 36,
     "slime_pad_l": 64,
     "open_h": 500,
@@ -1458,7 +1459,7 @@ class PockyRaaIsland(Gtk.Window):
         if visual is not None:
             self.set_visual(visual)
 
-        self.win_w = DIM["idle_w"] + DIM["slime_pad_l"]
+        self.win_w = DIM["pill_max"] + DIM["slime_pad_l"]
         self.win_h = DIM["idle_h"] + DIM["edge_gap"] + 16
         self.set_default_size(self.win_w, self.win_h)
         self.resize(self.win_w, self.win_h)
@@ -1496,7 +1497,7 @@ class PockyRaaIsland(Gtk.Window):
             self.move(max(0, sw - self.win_w - DIM["edge_gap"]), 0)
         else:
             s = self.state
-            settled_idle = not s.open and abs(s.cur_w - DIM["idle_w"]) < 1.0
+            settled_idle = not s.open and s.cur_w <= DIM["pill_max"] + 1 and abs(s.cur_h - DIM["idle_h"]) < 1.0
             offset = DIM["slime_pad_l"] // 2 if settled_idle else 0
             self.move(max(0, (sw - self.win_w) // 2 - offset), 0)
 
@@ -1505,19 +1506,19 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         settled_idle = (
             not s.open
-            and abs(s.cur_w - DIM["idle_w"]) < 1.0
+            and s.cur_w <= DIM["pill_max"] + 1
             and abs(s.cur_h - DIM["idle_h"]) < 1.0
         )
         if s.position == "notch":
             if settled_idle:
-                target_w = DIM["idle_w"] + DIM["slime_pad_l"]
+                target_w = DIM["pill_max"] + DIM["slime_pad_l"]
                 target_h = DIM["idle_h"] + 4
             else:
                 target_w = DIM["open_w"]
                 target_h = DIM["open_h"] + 4
         else:
             if settled_idle:
-                target_w = DIM["idle_w"] + DIM["slime_pad_l"]
+                target_w = DIM["pill_max"] + DIM["slime_pad_l"]
                 target_h = DIM["idle_h"] + DIM["edge_gap"] + 16
             else:
                 target_w = DIM["open_w"]
@@ -1560,9 +1561,10 @@ class PockyRaaIsland(Gtk.Window):
         card_w = self.state.cur_w
         card_h = self.state.cur_h
         pos = self.state.position
-        settled_idle = not self.state.open and self.win_w == DIM["idle_w"] + DIM["slime_pad_l"]
+        settled_idle = not self.state.open and self.win_w == DIM["pill_max"] + DIM["slime_pad_l"]
         if settled_idle:
-            card_x = float(DIM["slime_pad_l"])
+            free = DIM["pill_max"] - card_w
+            card_x = DIM["slime_pad_l"] + (0.0 if pos == "left" else free if pos == "right" else free / 2.0)
         elif pos == "left":
             card_x = 0.0
         elif pos == "right":
@@ -1950,6 +1952,9 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         s.anim_t += dt
         self._sync_editor()
+        if not s.open:
+            act = self._activity()
+            s.tgt_w = float(DIM["pill_max"] if act else DIM["idle_w"])
         if s.open:
             s.tgt_h = self._panel_h()
 
@@ -2104,6 +2109,79 @@ class PockyRaaIsland(Gtk.Window):
                 right_cb=self._open_slime_cmd_editor,
             )
 
+    def _battery_state(self) -> str:
+        for path in Path("/sys/class/power_supply").glob("BAT*/status"):
+            try:
+                return path.read_text().strip()
+            except OSError:
+                pass
+        return ""
+
+    def _activity(self):
+        """Aktivitas yang tampil di pil: (tab tujuan, teks, warna, progres 0..1 atau None)."""
+        s = self.state
+        now = time.monotonic()
+        if now - getattr(self, "_act_at", -9.0) < 0.5:
+            return self._act
+        self._act_at = now
+
+        status = self._battery_state()
+        if status == "Charging" and getattr(self, "_bat_status", status) != "Charging":
+            self._charge_until = now + 4.0
+        self._bat_status = status
+        level = int(s.sys.bat) if str(s.sys.bat).isdigit() else None
+        name, mins, _ = s.next_prayer()
+
+        if level is not None and level <= 15 and status == "Discharging":
+            act = ("home", f"Baterai lemah {level}%", "warn", None)
+        elif now < getattr(self, "_charge_until", 0.0):
+            act = ("home", "Mengisi daya" + (f" {level}%" if level is not None else ""), "ac", None)
+        elif 0 <= mins <= 15:
+            act = ("day", f"{name} dalam {int(mins)} menit" if mins >= 1 else f"Waktu {name}", "warn", None)
+        elif s.focus_run:
+            left = max(0, s.focus_left)
+            label = "Fokus" if s.focus_mode == "focus" else "Rehat"
+            act = ("focus", f"{label} {left // 60:02d}:{left % 60:02d}", "ac", left / max(1, s.focus_tot))
+        elif s.sys.media_status == "Playing":
+            parts = [s.sys.media_title, s.sys.media_artist]
+            if s.sys.media_artist == "Tanpa kontrol pemutar":
+                parts.pop()
+            act = ("home", " · ".join(p for p in parts if p), "tx", None)
+        else:
+            act = None
+        self._act = act
+        return act
+
+    def _draw_activity(self, cr: cairo.Context, cx: float, cy: float, cw: float, ch: float, act):
+        s = self.state
+        t = s.theme_colors()
+        tab, text, color, progress = act
+        mid_y = cy + ch / 2.0
+        left, right = cx + 46, cx + cw - 62
+        room = max(1.0, right - left)
+        over = text_width(cr, text, size=11, bold=True) - room
+        shift = 0.0
+        if over > 0:  # teks panjang bergeser bolak-balik, berhenti sebentar di tiap ujung
+            phase = (s.anim_t * 24.0) % (2 * over + 60)
+            shift = min(over, max(0.0, phase - 15)) if phase < over + 30 else max(0.0, 2 * over + 45 - phase)
+        cr.save()
+        cr.rectangle(left, cy, room, ch)
+        cr.clip()
+        draw_text(cr, text, left - shift, mid_y + 4, size=11, bold=True, color=t[color])
+        cr.restore()
+        if s.sys.media_status == "Playing":
+            for b in range(3):
+                bh = 4.0 + abs(math.sin(s.anim_t * 7.0 + b * 1.4)) * 9.0
+                rounded_rect(cr, cx + cw - 58 + b * 4.0, mid_y - bh / 2.0, 2.4, bh, 1.2)
+                set_color(cr, t["ac"])
+                cr.fill()
+        draw_text(cr, datetime.now().strftime("%H:%M"), cx + cw - 14, mid_y + 4, size=10,
+                  color=t["tx2"], align="right")
+        if progress is not None:  # garis sisa waktu
+            rounded_rect(cr, left, cy + ch - 5, max(2.0, room * min(1.0, progress)), 2, 1)
+            set_color(cr, t["ac"])
+            cr.fill()
+
     def _draw_idle(self, cr: cairo.Context, cx: float, cy: float, cw: float, ch: float):
         """Menggambar tampilan kapsul mini (mode idle) beserta Poko, jam, tanggal, Wi-Fi, dan baterai."""
         s = self.state
@@ -2118,6 +2196,14 @@ class PockyRaaIsland(Gtk.Window):
             lambda: (s.trigger_poko_react("happy"), s.set_open(True)),
             "idle:poko", layer="fixed"
         )
+        act = self._activity()
+        if act:
+            self._draw_activity(cr, cx, cy, cw, ch, act)
+            self._add_hitbox(cx + 44, cy, cw - 44, ch,
+                             lambda: (setattr(s, "tab", act[0]), s.set_open(True)),
+                             "idle:activity", layer="fixed")
+            return
+
         draw_text(cr, now.strftime("%H:%M"), cx + cw / 2.0, mid_y + 5, size=12, bold=True,
                   color=t["tx"], align="center")
 

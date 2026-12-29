@@ -1,0 +1,113 @@
+# INVENTARIS PockyRaa
+
+Catatan serah terima untuk sesi atau AI mana pun. **Baca seluruh berkas ini sebelum mengubah kode.**
+
+## 1. Aturan kerja (wajib)
+
+- Bahasa komunikasi: Indonesia.
+- Tahap sekarang: **Python 3 + GTK 3**. Migrasi Rust + Slint ditunda.
+- AI memberikan **file patch** (`git diff`); pengguna yang menerapkan, commit, dan push.
+- Setiap patch dibuat di atas patch sebelumnya yang sudah diterapkan.
+- **Setiap patch wajib memperbarui berkas ini** (lihat bagian 8).
+- Pakai kode repo terbaru dari pengguna. Jangan menebak isi berkas.
+- Lingkungan uji pengguna: Linux Mint XFCE. Target lain: Debian, Ubuntu, turunannya.
+
+## 2. Tujuan
+
+Tampilan dan perilaku seperti dynamic island: ramping, premium, dinamis, fleksibel. Acuan: Poni (poni.web.id), hanya perilakunya. Poni closed source, jadi kode, aset, dan namanya tidak dipakai.
+Rencana jangka panjang: Rust + Slint, lintas platform, plugin `pockyraa` (semua), `-island` (wajib), `-dock`, `-menu`.
+
+## 3. Keadaan sekarang
+
+| Bagian | Status |
+|---|---|
+| Tema default "PoKo Malam" (`poko`) | Selesai di island, dock, menu |
+| Maskot kepala kucing PoKo | Island dan dock (saat hover) |
+| Island bertab: Beranda, Jadwal, Fokus, Catatan, Alat, Gaya | Selesai |
+| Pil hidup (aktivitas) | Baru, belum diuji di perangkat |
+| Input teks GTK asli | Selesai |
+| Player MPRIS + cadangan `pactl` | Selesai, kontrol perlu diuji lebih luas |
+| Menu dan dock | Warna baru dan perbaikan kecil; tata letak belum dirombak |
+
+## 4. Peta kode
+
+| Berkas | Isi |
+|---|---|
+| `pockyraa.py` | Island. `DIM` ukuran, `THEMES` warna, `draw_poko_head`, `TABS`, `_sections`, `_draw_idle`, `_activity`, `_draw_activity`, `_build_editor`, `refresh_media`, `on_tick` |
+| `pockyraa_dock.py` | Dock. Salinan `THEMES` dan `draw_poko_head` |
+| `pockyraa_menu.py` | Menu. Salinan `THEMES`, `generate_css`, `_relayout` |
+| `installers/`, `src/common.sh`, `build.sh` | Pemasang |
+
+- `THEMES["poko"]` ada di **tiga berkas**, `draw_poko_head` di **dua berkas**: ubah bersamaan.
+- Preferensi: `~/.local/state/pockyraa/prefs.txt`.
+- Salinan terpasang: `~/.local/share/pockyraa/` (ini yang dijalankan dari menu dan dock).
+- Prioritas pil: baterai lemah, charger, sholat (15 menit), fokus, media.
+
+## 5. Pasang dan uji
+
+```bash
+git apply NAMA.patch
+python3 -m py_compile pockyraa*.py
+cp pockyraa*.py ~/.local/share/pockyraa/
+pkill -f 'pockyraa.*\.py'
+python3 ~/.local/share/pockyraa/pockyraa.py
+```
+
+Sandbox AI sejauh ini tidak bisa menjalankan GTK: pengujian hanya sintaks dan GTK tiruan.
+
+## 6. Belum diverifikasi di perangkat
+
+- Pil: lebar berubah mulus, klik tembus di kiri-kanan pil, lengan menu di posisi atas/kiri/kanan/notch.
+- Pil: charger dan baterai lemah, pengingat sholat, hitung mundur fokus, judul panjang bergeser.
+- Jendela input: fokus keyboard dan posisinya.
+- Menu 4 kolom. Kostum PoKo di kepala. Enam pilihan tema di menu.
+
+## 7. Antrean pekerjaan (urut prioritas)
+
+1. Perbaiki temuan uji pil hidup.
+2. Rombak tata letak menu dan dock agar senada dengan island.
+3. Halaman pengaturan: tab/modul tampil dan urutannya, isi pil, ukuran, opasitas, buka saat hover.
+4. Ekspresi PoKo mengikuti keadaan.
+5. Installer, README, tangkapan layar; uji Debian/Ubuntu.
+6. Rust + Slint.
+
+## 8. Riwayat patch
+
+Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. Bagian 3, 4, 6, 7 diperbarui agar sesuai.
+
+```
+### P<nomor> | <tanggal> | <nama berkas patch>
+- Permintaan:
+- Perubahan:
+- Berkas:
+- Pengujian:
+- Status:
+```
+
+### P1 | 2026-12-29 | pockyraa-ui-poko-malam.patch
+- Permintaan: tampilan lebih baik, tema pastel gelap, maskot PoKo baru.
+- Perubahan: tema `poko`, maskot kucing, animasi pegas, pembesaran ikon dock.
+- Berkas: tiga berkas `.py`.
+- Pengujian: sintaks; tangkapan layar pengguna.
+- Status: diterapkan.
+
+### P2 | 2026-12-29 | pockyraa-island-tab.patch
+- Permintaan: island bertab, ramping, premium; menu ikut tema.
+- Perubahan: enam tab, pil 36 px, panel 600 px dengan tinggi mengikuti isi, latar lebih gelap.
+- Berkas: tiga berkas `.py`.
+- Pengujian: GTK tiruan; tangkapan layar pengguna.
+- Status: diterapkan.
+
+### P3 | 2026-12-29 | pockyraa-perbaikan-bug.patch
+- Permintaan: bug timer, catatan tidak membungkus, input kurang wajar, player tidak terbaca.
+- Perubahan: perbaikan jalur Cairo, `wrap_text`, jendela input GTK, MPRIS + `pactl`, grid menu.
+- Berkas: `pockyraa.py`, `pockyraa_menu.py`.
+- Pengujian: GTK dan D-Bus tiruan; pengguna menyatakan "mantap".
+- Status: diterapkan.
+
+### P4 | 2026-12-29 | pockyraa-pil-hidup.patch
+- Permintaan: pil hidup; berkas inventaris. Mulai sekarang tiap patch langsung di-commit dan push.
+- Perubahan: pil melebar untuk media, fokus, sholat, charger, baterai lemah; klik membuka tab terkait; `INVENTARIS.md`.
+- Berkas: `pockyraa.py`, `INVENTARIS.md`.
+- Pengujian: sintaks dan GTK tiruan.
+- Status: menunggu uji pengguna.
