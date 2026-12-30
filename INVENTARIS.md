@@ -157,3 +157,10 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `pockyraa.py`, `pockyraa_dock.py`, `tools/ukur.py`, `INVENTARIS.md`.
 - Pengujian: sintaks dan GTK tiruan.
 - Status: menunggu pengukuran ulang. Periksa sisa gambar (jejak) di sekitar dock.
+
+### P11 | 2026-12-30 | pockyraa-dok-performa.patch
+- Permintaan: pakai hasil pengukuran kedua sebagai baseline, dokumentasikan jujur bahwa widget desktop aktif.
+- Perubahan: `docs/PERFORMA.md`.
+- Berkas: `docs/PERFORMA.md`, `INVENTARIS.md`.
+- Pengujian: tidak ada perubahan kode.
+- Status: pengguna menilai hasil cukup untuk tahap awal. Antrean berikutnya: rapikan dan rilis (autostart di latar belakang, DeprecationWarning, installer, README). Menunggu: profil gambar dock dan kolom swap di `ukur.py`.
