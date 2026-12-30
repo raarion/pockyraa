@@ -1472,6 +1472,12 @@ class PockyRaaIsland(Gtk.Window):
         self.set_default_size(self.win_w, self.win_h)
         self.resize(self.win_w, self.win_h)
         self._apply_window_position()
+        # Saat baru login, xfwm4/compositor/panel bisa belum siap dan ukuran awal
+        # tidak terpakai: atur ulang beberapa kali dan setiap layar berubah.
+        for delay in (2, 5, 10, 20, 40):
+            GLib.timeout_add_seconds(delay, self._settle_window)
+        for signal_name in ("size-changed", "monitors-changed", "composited-changed"):
+            self.get_screen().connect(signal_name, lambda *_: GLib.timeout_add_seconds(1, self._settle_window))
 
         self.connect("draw", self.on_draw)
         self.connect("motion-notify-event", self.on_motion)
@@ -1493,6 +1499,20 @@ class PockyRaaIsland(Gtk.Window):
             GLib.source_remove(self._tick_source_id)
             self._tick_source_id = 0
         self._tick_source_id = GLib.timeout_add(33, self.on_tick)
+
+    def _settle_window(self) -> bool:
+        """Paksa jendela ke ukuran dan posisi yang benar (seperti buka lalu tutup panel)."""
+        if not self.state.open:
+            self.resize(self.win_w, self.win_h + 1)
+            GLib.timeout_add(120, self._restore_window)
+        return False
+
+    def _restore_window(self) -> bool:
+        self.resize(self.win_w, self.win_h)
+        self._apply_window_position()
+        self._update_input_region(force=True)
+        self.queue_draw()
+        return False
 
     def _apply_window_position(self):
         """Memindahkan jendela ke posisi atas/kiri/kanan/notch sesuai preferensi."""
@@ -1538,6 +1558,12 @@ class PockyRaaIsland(Gtk.Window):
             self.resize(self.win_w, self.win_h)
             self._apply_window_position()
             self._update_input_region(force=True)
+        elif tuple(self.get_size()) != (self.win_w, self.win_h):
+            # ukuran nyata beda dari yang diminta: minta lagi, paling sering sekali sedetik
+            now = time.monotonic()
+            if now - getattr(self, "_resize_at", 0.0) > 1.0:
+                self._resize_at = now
+                self._restore_window()
 
     def _check_fullscreen_autohide(self):
         """Menyembunyikan pulau otomatis ketika jendela lain sedang fullscreen."""

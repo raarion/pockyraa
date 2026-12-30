@@ -179,3 +179,10 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `pockyraa_menu.py`, `README.md`, `INVENTARIS.md`.
 - Pengujian: sysfs dan D-Bus tiruan.
 - Status: menunggu uji pengguna. Bila gagal, minta `ls /sys/class/backlight`, `id -nG`, dan pesan terminal. Tangkapan layar README ditunda atas permintaan pengguna.
+
+### P14 | 2026-12-30 | pockyraa-pil-saat-login.patch
+- Permintaan: setelah login, pil terpotong sekitar 30% sampai panel dibuka lalu ditutup.
+- Perubahan: `_settle_window` pada detik 2/5/10/20/40 dan saat layar/compositor berubah; `_sync_window_geometry` mencocokkan ukuran nyata jendela.
+- Berkas: `pockyraa.py`, `INVENTARIS.md`.
+- Pengujian: sintaks saja; gejala login tidak bisa ditiru. Penyebab masih dugaan.
+- Status: menunggu uji restart. Bila masih terpotong, minta `xwininfo -root -tree | grep -i pocky` sebelum pil diklik. P13 (pencahayaan) belum ada laporan.
