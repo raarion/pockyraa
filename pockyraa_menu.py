@@ -4,6 +4,7 @@ PockyRaa Menu v1.0 — menu aplikasi yang muncul dari tombol tangan slime Poko.
 """
 from __future__ import annotations
 
+import warnings
 import argparse
 import ast
 import gc
@@ -2220,6 +2221,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    # fungsi GTK usang masih bekerja di GTK 3; peringatannya hanya mengotori log
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
     args = parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.WARNING,
                         format="%(name)s: %(message)s")

@@ -164,3 +164,11 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `docs/PERFORMA.md`, `INVENTARIS.md`.
 - Pengujian: tidak ada perubahan kode.
 - Status: pengguna menilai hasil cukup untuk tahap awal. Antrean berikutnya: rapikan dan rilis (autostart di latar belakang, DeprecationWarning, installer, README). Menunggu: profil gambar dock dan kolom swap di `ukur.py`.
+
+### P12 | 2026-12-30 | pockyraa-rilis.patch
+- Permintaan: mulai "rapikan dan rilis".
+- Perubahan: perintah `pockyraa`/`pockyraa-dock` lepas dari terminal (`--foreground` untuk debug); ikon PoKo; DeprecationWarning disembunyikan (API belum dipindahkan); README diperbarui; installer dibuat ulang.
+- Aturan: installer di `installers/` dibuat oleh `bash build.sh` dari `src/common.sh`. Jangan edit langsung. Pasang lokal: `POCKYRAA_SRC="$PWD" bash installers/install-full.sh` (menggantikan `cp` manual di bagian 5).
+- Berkas: `src/common.sh`, `installers/*`, tiga berkas `.py`, `README.md`, `INVENTARIS.md`.
+- Pengujian: sintaks; wrapper dan ikon diuji dengan HOME tiruan.
+- Status: menunggu uji pengguna. Sisa antrean rilis: tangkapan layar baru di README, uji di Debian/Ubuntu. Kalimat README soal "diuji otomatis di Ubuntu 24.04" berasal dari versi lama dan belum diulang.

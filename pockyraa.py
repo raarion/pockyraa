@@ -3,6 +3,7 @@
 PockyRaa v1.0 — Dynamic Island GTK 3 + Python 3 untuk Linux Mint XFCE.
 """
 
+import warnings
 import math
 import os
 import random
@@ -3545,6 +3546,8 @@ class PockyRaaIsland(Gtk.Window):
 # 7. ENTRY POINT
 # ============================================================
 def main():
+    # fungsi GTK usang masih bekerja di GTK 3; peringatannya hanya mengotori log
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
     """Fungsi utama untuk menjalankan jendela GTK PockyRaa."""
     win = PockyRaaIsland()
     win.show_all()

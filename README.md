@@ -42,25 +42,23 @@ Installer memasang hanya dependensi yang belum ada, memverifikasi unduhan, menyi
 
 ## ✨ Yang kamu dapat
 
-**PockyRaa (inti)**: pulau mengambang (atas, kiri, kanan, notch) berisi jam, kalender Masehi & Hijriyah, jadwal sholat yang dihitung lokal, kontrol volume/Wi-Fi/Bluetooth, media player, rak berkas, tugas, catatan, perintah cepat, dan 5 tema (Mint, Shadow, Gosh, Pastel, Neon). Klik pulau untuk membukanya. Poko bisa ganti gaya: kopiah, headset, kacamata, pita, kupluk.
+**PockyRaa (inti)**: pil ramping yang melebar sendiri untuk musik, hitung mundur fokus, pengingat sholat, charger, dan baterai lemah. Klik untuk membuka panel bertab: Beranda, Jadwal, Fokus, Catatan, Alat, Gaya. Tema bawaan *PoKo Malam*, dengan maskot kucing PoKo.
 
 ## PockyRaa-Menu
 
-Menu aplikasi dengan pencarian, kategori, favorit, riwayat, kalkulator, dan tombol daya. Arahkan kursor ke pulau, lalu klik tombol di tangan slime.
-
-<img src="docs/img/menu.png" width="260" alt="PockyRaa Menu">
+Pencarian, tab kategori, favorit, kalkulator, Aksi cepat (Wi-Fi, Bluetooth, volume, pencahayaan), tombol daya, dan foto profil.
 
 ## PockyRaa-Dock
 
-Tombol cakar yang mekar menjadi bar: pin aplikasi, daftar jendela, pencarian (komputer atau web), dan perintah cepat. Kalau malam, Poko mengantuk.
-
-<img src="docs/img/dock.png" width="480" alt="PockyRaa Dock">
+Tombol cakar yang bersembunyi di tepi layar saat kamu memakai aplikasi. Arahkan kursor untuk membuka dock (dua sisi, atau bentuk L di sudut); klik untuk menguncinya.
 
 ## 🧰 Perintah & opsi
 
 ```text
-pockyraa [--restart|--stop]        pockyraa-menu        pockyraa-dock [--restart|--stop]
+pockyraa [--restart|--stop|--foreground]    pockyraa-menu    pockyraa-dock [--restart|--stop|--foreground]
 ```
+
+Dari terminal, `pockyraa` berjalan di latar belakang; terminal boleh ditutup. Memasang dari folder lokal (untuk pengembang): `bash build.sh && POCKYRAA_SRC="$PWD" bash installers/install-full.sh`. Pengukuran performa: [docs/PERFORMA.md](docs/PERFORMA.md).
 
 | Opsi installer | Fungsi |
 |---|---|
@@ -85,11 +83,12 @@ Lewat pipe: `curl -fsSL <url> | bash -s -- --no-autostart`
 ## 🩺 Kalau ada kendala
 
 - **Kotak hitam di sekeliling jendela:** aktifkan *Settings → Window Manager Tweaks → Compositor*.
-- **Tidak muncul:** jalankan `pockyraa --stop`, lalu `pockyraa --foreground` dan baca pesannya.
+- **Tidak muncul:** jalankan `pockyraa --stop`, lalu `pockyraa --foreground` dan baca pesannya. Log tersimpan di `~/.local/state/pockyraa/`.
+- **Slider pencahayaan mati:** pasang `brightnessctl`.
 - **Wi-Fi / Bluetooth diam:** perlu `nmcli` dan `bluetoothctl` (bawaan Mint).
 - **Perintah tidak ditemukan:** logout lalu login lagi.
 
-Diuji otomatis di Ubuntu 24.04 (dasar Mint 22) dengan X11 virtual dan `xfwm4`. Debian/Ubuntu lain kemungkinan bisa; distro non-apt perlu dependensi dipasang manual. Wayland belum didukung.
+Versi ini dipakai di Linux Mint 22.3 XFCE. Debian/Ubuntu lain kemungkinan bisa; distro non-apt perlu dependensi dipasang manual. Wayland belum didukung.
 
 ## 🤝 Kontribusi
 

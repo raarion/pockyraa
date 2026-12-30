@@ -4,6 +4,7 @@ PockyRaa-Dock v1.0 — Floating Action Button (FAB) Cakar -> Kapsul Bar GTK 3 + 
 Sesuai skema ekosistem PockyRaa v1.0:
 """
 
+import warnings
 import array
 import ast
 import json
@@ -3764,6 +3765,8 @@ def _log_errors():
 
 
 def main():
+    # fungsi GTK usang masih bekerja di GTK 3; peringatannya hanya mengotori log
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
     _log_errors()
     """Menjalankan jendela GTK PockyRaa-Dock (FAB -> Kapsul)."""
     dock = PockyRaaFABDock()

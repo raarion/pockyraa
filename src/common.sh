@@ -203,7 +203,16 @@ case "\${1:-}" in
     if [ $mod = pockyraa_dock ] && grep -qx 'dock_enabled=0' $(printf '%q' "$PREFS") 2>/dev/null; then exit 0; fi
     sleep 2;;
 esac
+FG=0
+[ "\${1:-}" = --foreground ] && { FG=1; shift; }
 pgrep -u "\$(id -u)" -f "\$PAT" >/dev/null && { echo "$name sudah berjalan."; exit 0; }
+# dari terminal: lepas ke latar belakang, terminal boleh ditutup
+if [ "\$FG" = 0 ] && [ -t 1 ]; then
+  mkdir -p $(printf '%q' "$STATE_DIR")
+  setsid -f $PY $app "\$@" </dev/null >$(printf '%q' "$STATE_DIR/$name.log") 2>&1
+  echo "$name berjalan di latar belakang. Log: $STATE_DIR/$name.log"
+  exit 0
+fi
 exec $PY $app "\$@"
 W
     fi
@@ -262,9 +271,10 @@ install_files(){
     run install -m 755 "$TMP/$f" "$APP_DIR/$f"
   done
   write_file "$ICON" 644 <<I
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><!-- $MARK -->
-<path fill="#60d891" d="M8 52C4 28 16 10 32 10s28 18 24 42c-8 6-40 6-48 0z"/>
-<circle cx="23" cy="36" r="4" fill="#0d1812"/><circle cx="41" cy="36" r="4" fill="#0d1812"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><!-- $MARK -->
+<path fill="#7d1c36" d="M296 152C268 152 242 202 208 288C194 324 180 343 155 358C90 398 46 470 46 568C46 672 110 755 232 782C325 798 675 798 768 782C890 755 954 672 954 568C954 470 910 398 845 358C820 343 806 324 792 288C758 202 732 152 704 152C680 152 650 208 610 266C586 300 562 308 530 308H470C438 308 414 300 390 266C350 208 320 152 296 152Z"/>
+<rect x="92" y="372" width="816" height="368" rx="170" fill="#242527"/>
+<path fill="#fbfdfd" d="M399 476C420 476 462 545 462 588C462 618 435 638 399 638S336 618 336 588C336 545 378 476 399 476ZM601 476C622 476 664 545 664 588C664 618 637 638 601 638S538 618 538 588C538 545 580 476 601 476Z"/></svg>
 I
   make_wrapper pockyraa pockyraa
   desktop_entry "$MENU_DIR/pockyraa.desktop" "PockyRaa" "\"$BIN_DIR/pockyraa\""
