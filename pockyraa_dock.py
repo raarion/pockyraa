@@ -8,6 +8,7 @@ import array
 import ast
 import json
 import math
+import traceback
 import operator
 import os
 import random
@@ -2505,6 +2506,13 @@ class SearchWindow(AuxWindow):
 # ============================================================
 # 9. JENDELA UTAMA FAB -> KAPSUL (POCKYRAA-DOCK)
 # ============================================================
+def spawn_uri(uri: str):
+    try:
+        Gio.AppInfo.launch_default_for_uri(uri, None)
+    except GLib.Error:
+        pass
+
+
 def current_hour() -> int:
     """Jam lokal saat ini (bisa dipaksa lewat POCKYRAA_DEBUG_HOUR untuk uji tampilan)."""
     dbg = os.environ.get("POCKYRAA_DEBUG_HOUR")
@@ -2554,6 +2562,11 @@ class PockyRaaFABDock(Gtk.Window):
 
         # State animasi & interaksi
         self.expand_prog = 0.0
+        self.locked = False          # klik FAB: dock tetap terbuka
+        self.hide_prog = 0.0         # 1 = tertanam di tepi layar
+        self.revealed_until = time.monotonic() + 6.0
+        self.desktop_on = True
+        self.last_desk_check = 0.0
         self.hover_inside = False
         self.leave_deadline = 0.0
         self.hover_id = None
@@ -2600,7 +2613,7 @@ class PockyRaaFABDock(Gtk.Window):
         except Exception:
             pass
         GLib.idle_add(self._startup_index)
-        GLib.timeout_add(33, self.on_tick)
+        GLib.timeout_add(33, self._safe_tick)
 
     def _startup_index(self):
         """Membangun indeks aplikasi & daftar jendela setelah jendela tampil (tidak menahan startup)."""
@@ -2629,56 +2642,89 @@ class PockyRaaFABDock(Gtk.Window):
             return []
         return self.favorites[: int(self.cfg.get("bar_pins_max", 5))]
 
-    def _resolved_direction(self) -> str:
+    def _arms(self) -> tuple:
+        """Arah lengan dock: dua sisi di tepi, bentuk L di sudut. Arah manual = satu lengan."""
         d = self.cfg.get("direction", "auto")
         if d in ("right", "left", "up", "down"):
-            return d
+            return (d,)
         screen = self.get_screen()
         sw, sh = screen.get_width(), screen.get_height()
         fsz = self.cfg["fab_size"]
-        cx, cy = self.fab_x + fsz / 2.0, self.fab_y + fsz / 2.0
-        if cy > sh * 0.72:
-            return "left" if cx > sw * 0.5 else "right"
-        if cx > sw * 0.65:
-            return "left"
-        if cx < sw * 0.35:
-            return "right"
-        return "down" if cy < sh * 0.5 else "up"
+        near_x = min(self.fab_x, sw - self.fab_x - fsz) < 120
+        near_y = min(self.fab_y, sh - self.fab_y - fsz) < 120
+        if near_x and near_y:
+            return ("left" if self.fab_x > sw / 2 else "right", "up" if self.fab_y > sh / 2 else "down")
+        return ("up", "down") if near_x else ("left", "right")
+
+    def _resolved_direction(self) -> str:
+        return self._arms()[0]
 
     def _bar_layout(self):
-        """Susunan item kapsul: tombol bawaan, pemisah, lalu pin. 'c' = jarak pusat item dari tepi FAB."""
+        """Item tiap lengan: tombol bawaan di lengan pertama, pin di lengan kedua.
+        'c' = jarak pusat item dari tepi FAB; `total` = {arah: panjang penuh}."""
         fsz = float(self.cfg["fab_size"])
         slot = fsz - 2.0
-        off = 6.0
-        items = []
-        for b in self._visible_buttons():
-            items.append({"kind": "btn", "id": b["id"], "label": b["label"], "icon": b["icon"], "c": off + slot / 2.0})
-            off += slot
-        pins = self._bar_pins()
-        if pins:
-            off += 5.0
-            items.append({"kind": "sep", "c": off})
-            off += 5.0
-            for i, fav in enumerate(pins):
-                items.append({"kind": "pin", "idx": i, "fav": fav, "label": fav["label"], "c": off + slot / 2.0})
-                off += slot
-        return items, fsz + off + 6.0, slot
+        arms = self._arms()
+        btns = [{"kind": "btn", "id": b["id"], "label": b["label"], "icon": b["icon"]} for b in self._visible_buttons()]
+        pins = [{"kind": "pin", "idx": i, "fav": f, "label": f["label"]} for i, f in enumerate(self._bar_pins())]
+        if len(arms) == 1:
+            groups = [btns + ([{"kind": "sep"}] + pins if pins else [])]
+        else:
+            # tombol di lengan pertama, pin di kedua; bergeser bila ruang layarnya kurang
+            every = btns + pins
+            cut = len(btns) if pins else (len(btns) + 1) // 2
+            room_a, room_b = (max(0, int((self._room(arm) - 16) // slot)) for arm in arms)
+            every = every[:max(len(btns), room_a + room_b)]  # pin yang tidak muat disembunyikan
+            cut = max(len(every) - room_b, min(cut, room_a))
+            first, second = every[:cut], every[cut:]
+            mark = next((i for i, it in enumerate(second) if it["kind"] == "pin"), None)
+            if mark is not None:
+                second = second[:mark] + [{"kind": "sep"}] + second[mark:]
+            groups = [first, second]
+        items, total = [], {}
+        for arm, group in zip(arms, groups):
+            off = 6.0
+            for it in group:
+                if it["kind"] == "sep":
+                    off += 5.0
+                    items.append({**it, "d": arm, "c": off})
+                    off += 5.0
+                else:
+                    items.append({**it, "d": arm, "c": off + slot / 2.0})
+                    off += slot
+            total[arm] = fsz + off + 6.0
+        return items, total, slot
+
+    def _room(self, d: str) -> float:
+        """Jarak dari tepi FAB ke tepi layar pada arah lengan."""
+        screen = self.get_screen()
+        fsz = self.cfg["fab_size"]
+        return {"left": self.fab_x, "right": screen.get_width() - self.fab_x - fsz,
+                "up": self.fab_y, "down": screen.get_height() - self.fab_y - fsz}[d]
+
+    def _arm_rect(self, d: str, length: float):
+        fsz = float(self.cfg["fab_size"])
+        if d == "right":
+            return self.fab_x, self.fab_y, length, fsz
+        if d == "left":
+            return self.fab_x + fsz - length, self.fab_y, length, fsz
+        if d == "down":
+            return self.fab_x, self.fab_y, fsz, length
+        return self.fab_x, self.fab_y + fsz - length, fsz, length
+
+    def _arm_rects(self, full: bool = False) -> list:
+        fsz = float(self.cfg["fab_size"])
+        _items, total, _slot = self._bar_layout()
+        prog = 1.0 if full else self.expand_prog
+        return [(d, self._arm_rect(d, fsz + (n - fsz) * prog)) for d, n in total.items()]
 
     def _capsule_geometry(self, full: bool = False):
-        fsz = float(self.cfg["fab_size"])
-        _items, total, slot = self._bar_layout()
-        prog = 1.0 if full else self.expand_prog
-        cur_len = fsz + (total - fsz) * prog
-        d = self._resolved_direction()
-        if d == "right":
-            x, y, w, h = self.fab_x, self.fab_y, cur_len, fsz
-        elif d == "left":
-            x, y, w, h = self.fab_x + fsz - cur_len, self.fab_y, cur_len, fsz
-        elif d == "down":
-            x, y, w, h = self.fab_x, self.fab_y, fsz, cur_len
-        else:
-            x, y, w, h = self.fab_x, self.fab_y + fsz - cur_len, fsz, cur_len
-        return x, y, w, h, d, slot
+        """Kotak yang melingkupi semua lengan."""
+        rects = [r for _d, r in self._arm_rects(full)]
+        x, y = min(r[0] for r in rects), min(r[1] for r in rects)
+        w = max(r[0] + r[2] for r in rects) - x
+        h = max(r[1] + r[3] for r in rects) - y
+        return x, y, w, h, self._arms()[0], float(self.cfg["fab_size"]) - 2.0
 
     def _item_xy(self, c: float, d: str):
         fsz = float(self.cfg["fab_size"])
@@ -2691,13 +2737,59 @@ class PockyRaaFABDock(Gtk.Window):
             return fcx, self.fab_y + fsz + c
         return fcx, self.fab_y - c
 
+    # ----- sembunyi di tepi -----
+    def _desktop_active(self) -> bool:
+        # Jendela aktif bisa tertutup saat ditanya. Tanpa perangkap ini, X11
+        # melempar BadWindow dan seluruh proses dock mati.
+        Gdk.error_trap_push()
+        try:
+            win = Gdk.Screen.get_default().get_active_window()
+            return win is None or win.get_type_hint() == Gdk.WindowTypeHint.DESKTOP
+        except Exception:
+            return True
+        finally:
+            Gdk.flush()
+            Gdk.error_trap_pop_ignored()
+
+    def _safe_tick(self):
+        """Satu error di tick tidak boleh menghentikan timer dock."""
+        try:
+            self.on_tick()
+            now = time.monotonic()
+            if now - getattr(self, "_watch_at", 0.0) > 2.0:
+                self._watch_at = now
+                gw = self.get_window()
+                if gw is not None and gw.get_state() & Gdk.WindowState.ICONIFIED:
+                    self.deiconify()
+                self.set_keep_above(True)
+        except Exception:
+            traceback.print_exc()
+        return True
+
+    def _hidden_center(self):
+        """Pusat FAB saat tertanam di tepi/sudut: hanya lengkung kecil yang tampak."""
+        screen = self.get_screen()
+        sw, sh = screen.get_width(), screen.get_height()
+        fsz = float(self.cfg["fab_size"])
+        r, cx, cy = fsz / 2.0, self.fab_x + fsz / 2.0, self.fab_y + fsz / 2.0
+        gaps = {"l": self.fab_x, "r": sw - self.fab_x - fsz, "t": self.fab_y, "b": sh - self.fab_y - fsz}
+        sides = [k for k, g in gaps.items() if g < 120] or [min(gaps, key=gaps.get)]
+        show = 16.0 if len(sides) > 1 else 10.0
+        if "l" in sides:
+            cx = show - r
+        elif "r" in sides:
+            cx = sw + r - show
+        if "t" in sides:
+            cy = show - r
+        elif "b" in sides:
+            cy = sh + r - show
+        return cx, cy
+
     def _popover_size(self):
         if self.popover == "recent":
-            n = min(len(self.winsvc.wins), 12)
-            if not self.winsvc.loaded or self.winsvc.error or n == 0:
-                return 250.0, 100.0
-            rows = (n + 3) // 4
-            return 250.0, 40.0 + rows * 56.0 + 42.0
+            n = max(1, min(len(self.winsvc.wins), 4))
+            files = len(self._recent_files())
+            return 270.0, 44.0 + n * 40.0 + (34.0 + files * 40.0 if files else 0.0) + 10.0
         if self.popover == "favorite":
             n = min(len(self.favorites), 10)
             extra = 18.0 if len(self.favorites) > 10 else 0.0
@@ -2712,23 +2804,18 @@ class PockyRaaFABDock(Gtk.Window):
         if size is None:
             return None
         pw, ph = size
-        cap_x, cap_y, cap_w, cap_h, d, _ = self._capsule_geometry(full=True)
         screen = self.get_screen()
         sw, sh = screen.get_width(), screen.get_height()
-        if d in ("left", "right"):
-            px = cap_x + (cap_w - pw) / 2.0
-            py = cap_y + (cap_h - ph) / 2.0
-            cands = [(px, cap_y - ph - 10), (px, cap_y + cap_h + 10),
-                     (cap_x - pw - 10, py), (cap_x + cap_w + 10, py)]
+        fsz = float(self.cfg["fab_size"])
+        arms = self._arms()
+        fx, fy, gap = self.fab_x, self.fab_y, 14.0
+        above = fy - ph - gap if fy > sh / 2 else fy + fsz + gap
+        if len(arms) == 2 and {arms[0], arms[1]} & {"left", "right"} and {arms[0], arms[1]} & {"up", "down"}:
+            x, y = (fx - pw - gap if fx > sw / 2 else fx + fsz + gap), above
+        elif arms[0] in ("up", "down"):
+            x, y = (fx - pw - gap if fx > sw / 2 else fx + fsz + gap), fy + (fsz - ph) / 2.0
         else:
-            px = cap_x + (cap_w - pw) / 2.0
-            py = cap_y + (cap_h - ph) / 2.0
-            cands = [(cap_x - pw - 10, py), (cap_x + cap_w + 10, py),
-                     (px, cap_y - ph - 10), (px, cap_y + cap_h + 10)]
-        for x, y in cands:
-            if x >= 10 and y >= 10 and x + pw <= sw - 10 and y + ph <= sh - 10:
-                return x, y, pw, ph
-        x, y = cands[0]
+            x, y = fx + (fsz - pw) / 2.0, above
         return max(10.0, min(sw - pw - 10.0, x)), max(10.0, min(sh - ph - 10.0, y)), pw, ph
 
     def aux_position(self, w: int, h: int):
@@ -2756,8 +2843,13 @@ class PockyRaaFABDock(Gtk.Window):
         gdk_win = self.get_window()
         if gdk_win is None:
             return
-        cap_x, cap_y, cap_w, cap_h, d, _ = self._capsule_geometry()
-        rects = [(int(cap_x - 4), int(cap_y - 4), int(cap_w + 8), int(cap_h + 8))]
+        rects = [(int(x - 4), int(y - 4), int(w + 8), int(h + 8)) for _d, (x, y, w, h) in self._arm_rects()]
+        if self.hide_prog > 0.5:
+            r = self.cfg["fab_size"] / 2.0
+            hx, hy = self._hidden_center()
+            sw, sh = self.get_screen().get_width(), self.get_screen().get_height()
+            x0, y0 = max(0, int(hx - r)), max(0, int(hy - r))
+            rects = [(x0, y0, int(min(sw, hx + r) - x0), int(min(sh, hy + r) - y0))]
         if self.popover is not None:
             pr = self._popover_rect()
             if pr:
@@ -3077,7 +3169,19 @@ class PockyRaaFABDock(Gtk.Window):
         else:
             self.pop_out_since = None
 
-        want_open = (self.hover_inside or self.popover is not None or now < self.leave_deadline) and not self.dragging
+        if now - self.last_desk_check > 0.6:
+            self.last_desk_check = now
+            self.desktop_on = self._desktop_active()
+        busy = (self.locked or self.popover is not None or self.aux is not None or self._menu_open or self.dragging)
+        if self.hover_inside and self.hide_prog < 0.5:
+            self.revealed_until = max(self.revealed_until, now + 2.5)
+        hide_tgt = 0.0 if busy or self.desktop_on or now < self.revealed_until else 1.0
+        moving = self.hide_prog != hide_tgt
+        self.hide_prog += (hide_tgt - self.hide_prog) * (1.0 - math.exp(-14.0 * dt))
+        if abs(hide_tgt - self.hide_prog) < 0.01:
+            self.hide_prog = hide_tgt
+        want_open = ((self.locked or self.hover_inside or self.popover is not None or now < self.leave_deadline)
+                     and not self.dragging and self.hide_prog < 0.3)
         tgt = 1.0 if want_open else 0.0
         self.expand_prog += (tgt - self.expand_prog) * (1.0 - math.exp(-15.0 * dt))
         if abs(tgt - self.expand_prog) < 0.005:
@@ -3095,7 +3199,7 @@ class PockyRaaFABDock(Gtk.Window):
             self.bubble_prog = btgt
 
         self._update_input_region()
-        if force or want_open or self.expand_prog > 0.0 or self.bubble_prog > 0.0 or self.dragging:
+        if force or moving or want_open or self.expand_prog > 0.0 or self.bubble_prog > 0.0 or self.dragging:
             self.queue_draw()
         return True
 
@@ -3119,55 +3223,67 @@ class PockyRaaFABDock(Gtk.Window):
         p = self.expand_prog
         mascot = bool(self.cfg.get("mascot", True))
 
-        # Kapsul diramping di sumbu pendek saat memanjang, garis tepi halus seperti island
-        thin = 3.0 * p
-        horiz = cap_w >= cap_h
-        kx, ky = cap_x + (0 if horiz else thin), cap_y + (thin if horiz else 0)
-        kw, kh = cap_w - (0 if horiz else 2 * thin), cap_h - (2 * thin if horiz else 0)
-        r = min(kw, kh) / 2.0
-        rounded_rect(cr, kx, ky + 2, kw, kh, r)
-        set_color(cr, (0, 0, 0), 0.28)
-        cr.fill()
-        rounded_rect(cr, kx, ky, kw, kh, r)
-        set_color(cr, t["bg"], 0.97)
-        cr.fill()
-        rounded_rect(cr, kx + 0.5, ky + 0.5, kw - 1, kh - 1, r)
-        set_color(cr, t["tx"], 0.11)
-        cr.set_line_width(1.0)
-        cr.stroke()
+        maroon, pink = (0.54, 0.14, 0.25), t["ac"]
+        fcx, fcy = self.fab_x + fsz / 2.0, self.fab_y + fsz / 2.0
+        hp = self.hide_prog
+        if hp > 0.0:
+            hx, hy = self._hidden_center()
+            fcx, fcy = fcx + (hx - fcx) * hp, fcy + (hy - fcy) * hp
 
-        # FAB: cakar (idle) -> mata PoKo (hover)
-        fcx = self.fab_x + fsz / 2.0
-        fcy = self.fab_y + fsz / 2.0
-        mp = p if mascot else 0.0
-        disc_col = t["ac"] if self.dragging else t["sf2"]
-        cr.arc(fcx, fcy, fsz * (0.38 + 0.085 * mp), 0, 2 * math.pi)
-        set_color(cr, disc_col, 0.98)
-        cr.fill()
-        paw_a = 1.0 - mp
-        if paw_a > 0.02:
-            draw_icon(cr, "paw", fcx, fcy, fsz * (0.64 - 0.14 * mp),
-                      t["onac"] if self.dragging else t["ac"], t["ac"], paw_a)
-        if mp > 0.02 and not self.dragging:
-            mx, my = self.mouse
-            dx, dy = mx - fcx, my - fcy
-            dist = math.hypot(dx, dy) or 1.0
-            k = min(1.0, dist / 90.0) * 0.045 * fsz
-            look = (dx / dist * k, dy / dist * k) if self.mood == "fire" else (0.0, 0.0)
-            draw_poko_head(cr, fcx, fcy, fsz * (0.66 + 0.18 * mp), 0.0, look,
-                           "sleepy" if self.mood == "sleepy" else "idle", mp,
-                           t["warn"] if self.mood == "fire" else (0.98, 0.99, 0.99))
-            if self.mood == "sleepy" and self.bubble_prog > 0.3:
-                draw_zzz(cr, fcx + fsz * 0.30, fcy - fsz * 0.30, fsz, t, now, self.bubble_prog)
+        if p > 0.02:
+            rects = [r for _d, r in self._arm_rects()]
+            arms = self._arms()
+            if len(arms) == 2 and (set(arms) <= {"left", "right"} or set(arms) <= {"up", "down"}):
+                rects = [(cap_x, cap_y, cap_w, cap_h)]
+            for x, y, w, h in rects:
+                thin = 3.0 * p
+                if w >= h:
+                    y, h = y + thin, h - 2 * thin
+                else:
+                    x, w = x + thin, w - 2 * thin
+                rad = min(w, h) / 2.0
+                rounded_rect(cr, x, y + 2, w, h, rad)
+                set_color(cr, (0, 0, 0), 0.28)
+                cr.fill()
+                rounded_rect(cr, x, y, w, h, rad)
+                set_color(cr, (0.11, 0.06, 0.08), 0.95)
+                cr.fill()
+                rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, rad)
+                set_color(cr, pink, 0.20)
+                cr.set_line_width(1.0)
+                cr.stroke()
+
+        for grow, alpha in ((5.0, 0.10), (2.5, 0.18)):  # pendar
+            cr.arc(fcx, fcy, fsz * 0.45 + grow, 0, 2 * math.pi)
+            set_color(cr, maroon, alpha)
+            cr.fill()
+        cr.arc(fcx, fcy, fsz * 0.45, 0, 2 * math.pi)
+        mp = max(0.0, min(1.0, p * 1.6)) if mascot else 0.0
+        # latar digelapkan saat PoKo tampil agar kepalanya tetap kontras
+        set_color(cr, tuple(c + (k - c) * mp for c, k in zip(maroon, (0.14, 0.08, 0.10))), 1.0)
+        cr.fill_preserve()
+        set_color(cr, pink, 0.95 if self.locked or hp > 0.5 else 0.30)
+        cr.set_line_width(2.0 if self.locked else 1.2)
+        cr.stroke()
+        if hp < 0.6:
+            if mp < 0.99:
+                draw_icon(cr, "paw", fcx, fcy, fsz * 0.56, (1.0, 0.91, 0.93), (1.0, 0.91, 0.93), (1.0 - hp) * (1.0 - mp))
+            if mp > 0.01:
+                dx, dy = self.mouse[0] - fcx, self.mouse[1] - fcy
+                dist = math.hypot(dx, dy) + 1e-4
+                k = min(dist / 120.0, 1.0) * 1.8
+                draw_poko_head(cr, fcx, fcy, fsz * (0.66 + 0.14 * mp), 0.0, (dx / dist * k, dy / dist * k),
+                               "sleepy" if self.mood == "sleepy" else "idle", mp,
+                               t["warn"] if self.mood == "fire" else (0.98, 0.99, 0.99))
 
         # Item kapsul (tombol bawaan + pin) muncul bertahap saat kapsul memanjang
         items, _total, slot = self._bar_layout()
-        cur_len = max(cap_w, cap_h)
+        lengths = {arm: max(r[2], r[3]) for arm, r in self._arm_rects()}
         tip = None
         if p > 0.02:
             for it in items:
-                c = it["c"]
-                a = (cur_len - (fsz + c - slot * 0.45)) / (slot * 0.9)
+                c, d = it["c"], it["d"]
+                a = (lengths[d] - (fsz + c - slot * 0.45)) / (slot * 0.9)
                 a = max(0.0, min(1.0, a))
                 if a <= 0.02:
                     continue
@@ -3189,9 +3305,10 @@ class PockyRaaFABDock(Gtk.Window):
                 # Ikon membesar halus saat pointer mendekat
                 near = math.hypot(self.mouse[0] - bx, self.mouse[1] - by)
                 mag = 1.0 + 0.22 * max(0.0, 1.0 - near / (slot * 1.3))
-                cr.arc(bx, by, slot * 0.37 * mag, 0, 2 * math.pi)
-                set_color(cr, t["ac"] if is_hov else t["sf2"], a)
-                cr.fill()
+                if is_hov:
+                    cr.arc(bx, by, slot * 0.37 * mag, 0, 2 * math.pi)
+                    set_color(cr, t["ac"], a)
+                    cr.fill()
                 fg = t["onac"] if is_hov else t["tx"]
                 if it["kind"] == "btn":
                     draw_icon(cr, it["icon"], bx, by, slot * 0.46 * mag, fg, t["onac"] if is_hov else t["ac"], a)
@@ -3205,7 +3322,7 @@ class PockyRaaFABDock(Gtk.Window):
                     self.hitboxes.append({"x": bx - slot / 2.0, "y": by - slot / 2.0, "w": slot, "h": slot,
                                           "id": hid, "cb": cb, "rcb": rcb})
                 if is_hov and self.hover_id == hid:
-                    tip = (it["label"], bx, by)
+                    tip = (it["label"], bx, by, d)
 
         if self.popover is not None:
             pr = self._popover_rect()
@@ -3218,9 +3335,9 @@ class PockyRaaFABDock(Gtk.Window):
                 elif self.popover == "setting":
                     self._draw_setting_popover(cr, px, py, pw, ph, t)
         elif tip is not None:
-            self._draw_tooltip(cr, tip[0], tip[1], tip[2], d, t)
+            self._draw_tooltip(cr, tip[0], tip[1], tip[2], tip[3], t)
 
-        if mascot:
+        if mascot and hp < 0.1 and not self.locked:
             self._draw_bubble(cr, t, now)
         return False
 
@@ -3234,65 +3351,52 @@ class PockyRaaFABDock(Gtk.Window):
         cr.stroke()
         draw_text(cr, title, px + 14, py + 22, size=11, bold=True, color=t["tx"])
 
+    def _recent_files(self) -> list:
+        now = time.monotonic()
+        if now - getattr(self, "_files_at", -9.0) > 5.0:
+            self._files_at = now
+            try:
+                found = sorted(Gtk.RecentManager.get_default().get_items(), key=lambda i: i.get_modified(), reverse=True)
+                self._files = [(i.get_display_name(), i.get_uri()) for i in found if i.exists()][:2]
+            except Exception:
+                self._files = []
+        return self._files
+
     def _draw_recent_popover(self, cr, px, py, pw, ph, t):
-        """Flyout jendela terbuka dengan ikon asli aplikasi, tooltip nama, klik = fokus, klik kanan = menu."""
-        self._draw_popover_frame(cr, px, py, pw, ph, "Jendela Aktif (Recent)", t)
+        """Flyout daftar: jendela yang sedang terbuka dan berkas terakhir."""
+        self._draw_popover_frame(cr, px, py, pw, ph, "Sedang terbuka", t)
         ws = self.winsvc
-        if not ws.loaded:
-            draw_text(cr, "Memuat jendela...", px + 14, py + 56, size=10, color=t["tx2"])
-            return
-        if ws.error == "tools":
-            draw_text(cr, "Butuh 'xprop' atau 'wmctrl' terpasang.", px + 14, py + 52, size=10, color=t["tx2"])
-            draw_text(cr, "sudo apt install x11-utils wmctrl", px + 14, py + 70, size=9, color=t["tx2"])
-            return
+
+        def row(y, hid, title, sub, icon_draw, cb, rcb=None):
+            if self.hover_id == hid:
+                rounded_rect(cr, px + 8, y, pw - 16, 38, 10)
+                set_color(cr, t["sf2"])
+                cr.fill()
+            icon_draw(px + 28, y + 19)
+            draw_text(cr, ellipsize(cr, title, 10, pw - 66, bold=True), px + 50, y + 17, size=10, bold=True, color=t["tx"])
+            draw_text(cr, ellipsize(cr, sub, 8, pw - 66), px + 50, y + 31, size=8, color=t["tx3"] if "tx3" in t else t["tx2"])
+            self.hitboxes.append({"x": px + 8, "y": y, "w": pw - 16, "h": 38, "id": hid, "cb": cb, "rcb": rcb})
+
+        y = py + 36.0
         if not ws.wins:
-            draw_text(cr, "Tidak ada jendela aktif", px + 14, py + 56, size=10, color=t["tx2"])
-            return
-        cols, cell, gap = 4, 48.0, 6.0
-        gx0 = px + (pw - (cols * cell + (cols - 1) * gap)) / 2.0
-        gy0 = py + 38.0
-        hovered = None
-        for idx, win in enumerate(ws.wins[:12]):
-            c, rw = idx % cols, idx // cols
-            x = gx0 + c * (cell + gap)
-            y = gy0 + rw * (cell + gap + 2)
-            cx, cy = x + cell / 2.0, y + cell / 2.0 - 2
-            hid = f"rec:{idx}"
-            is_hov = (self.hover_id == hid)
-            if is_hov:
-                hovered = win
-            rounded_rect(cr, x, y, cell, cell, 12)
-            set_color(cr, t["ac"] if is_hov else t["sf2"])
-            cr.fill()
-            if not is_hov:
-                rounded_rect(cr, x, y, cell, cell, 12)
-                set_color(cr, t["tx"], 0.16)
-                cr.fill()
-            if win["active"] and not is_hov:
-                rounded_rect(cr, x + 0.5, y + 0.5, cell - 1, cell - 1, 12)
-                set_color(cr, t["ac"], 0.9)
-                cr.set_line_width(1.4)
-                cr.stroke()
-            draw_app_icon(cr, resolve_window_icon(win), cx, cy, 28.0, guess_icon(win["class"]),
-                          t["onac"] if is_hov else t["tx"], t["ac"], 0.5 if win["minimized"] else 1.0)
-            if win["active"] or win["minimized"]:
-                cr.arc(cx, y + cell - 6.5, 2.2, 0, 2 * math.pi)
-                set_color(cr, t["onac"] if is_hov else t["ac"], 1.0 if win["active"] else 0.5)
-                cr.fill()
-            self.hitboxes.append({
-                "x": x, "y": y, "w": cell, "h": cell, "id": hid,
-                "cb": lambda wid=win["id"]: (focus_window(wid), setattr(self, "popover", None)),
-                "rcb": lambda ev, w=win: self._window_menu(w, ev),
-            })
-        ty = py + ph - 34.0
-        rounded_rect(cr, px + 12, ty, pw - 24, 24, 8)
-        set_color(cr, t["sf"])
-        cr.fill()
-        if hovered:
-            lbl = ellipsize(cr, f"{hovered['app_name']} - {hovered['title']}", 9, pw - 44, bold=True)
-        else:
-            lbl = "Arahkan kursor ke ikon  |  klik kanan = menu"
-        draw_text(cr, lbl, px + pw / 2.0, ty + 16, size=9, bold=bool(hovered), color=t["tx"] if hovered else t["tx2"], align="center")
+            msg = "Memuat jendela..." if not ws.loaded else "Butuh xprop atau wmctrl" if ws.error else "Tidak ada jendela aktif"
+            draw_text(cr, msg, px + 16, y + 22, size=10, color=t["tx2"])
+            y += 40
+        for i, win in enumerate(ws.wins[:4]):
+            row(y, f"rec:{i}", win["title"], win["app_name"],
+                lambda cx, cy, w=win: draw_app_icon(cr, resolve_window_icon(w), cx, cy, 24.0, guess_icon(w["class"]), t["tx"], t["ac"], 1.0),
+                lambda wid=win["id"]: (focus_window(wid), setattr(self, "popover", None)),
+                lambda ev, w=win: self._window_menu(w, ev))
+            y += 40
+        files = self._recent_files()
+        if files:
+            draw_text(cr, "Terakhir digunakan", px + 16, y + 22, size=11, bold=True, color=t["tx"])
+            y += 34
+            for i, (name, uri) in enumerate(files):
+                row(y, f"file:{i}", name, "Berkas",
+                    lambda cx, cy: draw_icon(cr, "paw", cx, cy, 18.0, t["ac"], t["ac"], 0.8),
+                    lambda u=uri: (spawn_uri(u), setattr(self, "popover", None)))
+                y += 40
 
     def _draw_favorite_popover(self, cr, px, py, pw, ph, t):
         """Flyout pin: klik = buka, klik kanan = naik/turun/ubah/lepas, '+ Tambah' = pemilih aplikasi."""
@@ -3533,7 +3637,7 @@ class PockyRaaFABDock(Gtk.Window):
             pr = self._popover_rect()
             if pr:
                 in_pop = (pr[0] <= px <= pr[0] + pr[2]) and (pr[1] <= py <= pr[1] + pr[3])
-        self.hover_inside = in_cap or in_pop
+        self.hover_inside = (in_cap or in_pop) and self.hide_prog < 0.5
         if self.hover_inside:
             self.leave_deadline = time.monotonic() + 0.22
         hb = self._hit(px, py)
@@ -3559,6 +3663,9 @@ class PockyRaaFABDock(Gtk.Window):
                 hb["rcb"](event)
             else:
                 self._general_menu(event)
+            return True
+        if event.button == 1 and self.hide_prog > 0.5:
+            self.revealed_until = time.monotonic() + 4.0
             return True
         if event.button == 1:
             hb = self._hit(px, py)
@@ -3588,8 +3695,8 @@ class PockyRaaFABDock(Gtk.Window):
                 self.cfg["y"] = round(self.fab_y, 1)
                 save_config(self.cfg)
             else:
-                self._pick_message()
-                self.bubble_prog = min(self.bubble_prog, 0.5)
+                self.locked = not self.locked
+                self.revealed_until = time.monotonic() + 2.5
             self._update_input_region(force=True)
             self.queue_draw()
             return True
@@ -3599,7 +3706,24 @@ class PockyRaaFABDock(Gtk.Window):
 # ============================================================
 # 10. ENTRY POINT
 # ============================================================
+def _log_errors():
+    """Tanpa terminal, simpan pesan error (termasuk dari X11) ke dock.log."""
+    if sys.stderr is not None and sys.stderr.isatty():
+        return
+    try:
+        path = Path.home() / ".local/state/pockyraa/dock.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        big = path.exists() and path.stat().st_size > 200_000
+        log = open(path, "w" if big else "a")
+        log.write(time.strftime("\n--- dock mulai %Y-%m-%d %H:%M:%S ---\n"))
+        log.flush()
+        os.dup2(log.fileno(), 2)
+    except OSError:
+        pass
+
+
 def main():
+    _log_errors()
     """Menjalankan jendela GTK PockyRaa-Dock (FAB -> Kapsul)."""
     dock = PockyRaaFABDock()
     dock.show_all()

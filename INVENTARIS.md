@@ -27,8 +27,8 @@ Rencana jangka panjang: Rust + Slint, lintas platform, plugin `pockyraa` (semua)
 | Pil hidup (aktivitas) | Baru, belum diuji di perangkat |
 | Input teks GTK asli | Selesai |
 | Player MPRIS + cadangan `pactl` | Selesai, kontrol perlu diuji lebih luas |
-| Menu | Panel ringkas maks. 600 px di bawah, chip terisi; belum diuji |
-| Dock | Kapsul lebih ramping, garis tepi halus; belum diuji |
+| Menu | Mengikuti mockup: tab garis bawah, ikon dalam kotak, Aksi cepat, foto profil; belum diuji |
+| Dock | Mengikuti mockup: sembunyi / FAB / terbuka, dua lengan atau L, klik = kunci; belum diuji |
 
 ## 4. Peta kode
 
@@ -61,7 +61,8 @@ Sandbox AI sejauh ini tidak bisa menjalankan GTK: pengujian hanya sintaks dan GT
 - Pil: lebar berubah mulus, klik tembus di kiri-kanan pil, lengan menu di posisi atas/kiri/kanan/notch.
 - Pil: charger dan baterai lemah, pengingat sholat, hitung mundur fokus, judul panjang bergeser.
 - Jendela input: fokus keyboard dan posisinya.
-- Menu: tinggi ringkas, posisi bawah, halaman pengaturan muat. Dock: kapsul di keempat arah.
+- Dock: deteksi desktop aktif, lengkung di tepi/sudut, klik kunci, dua lengan/L, flyout, seret.
+- Menu: Aksi cepat (nmcli, bluetoothctl, pactl, brightnessctl), dialog foto profil.
 - Menu 4 kolom. Kostum PoKo di kepala. Enam pilihan tema di menu.
 
 ## 7. Antrean pekerjaan (urut prioritas)
@@ -120,3 +121,24 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `pockyraa_menu.py`, `pockyraa_dock.py`, `INVENTARIS.md`.
 - Pengujian: sintaks saja. P4 belum ada laporan hasil uji.
 - Status: menunggu uji pengguna.
+
+### P6 | 2026-12-29 | pockyraa-tinggi-menu.patch
+- Permintaan: tinggi menu kadang pendek dan turun ke bawah (akibat P5).
+- Perubahan: tinggi dan posisi vertikal menu dikembalikan seperti semula. Jangan batasi tinggi menu lagi.
+- Berkas: `pockyraa_menu.py`, `INVENTARIS.md`.
+- Pengujian: sintaks. Pengguna melaporkan P4 dan P5 berjalan; perubahan visual menu dan dock dinilai belum signifikan.
+- Status: menunggu uji pengguna.
+
+### P7 | 2026-12-29 | pockyraa-mockup.patch
+- Permintaan: ikuti mockup menu dan dock; foto profil bisa dipilih (default inisial).
+- Perubahan: dock tiga keadaan (`_arms`, `_hidden_center`, `locked`, `hide_prog`), flyout daftar; menu tab garis bawah, `_tile`, `_build_quick_panel`, `_draw_avatar`. FAB memakai cakar sesuai mockup (mata PoKo tidak lagi tampil di dock).
+- Berkas: `pockyraa_dock.py`, `pockyraa_menu.py`, `INVENTARIS.md`.
+- Pengujian: sintaks dan geometri dengan GTK tiruan.
+- Status: menunggu uji pengguna.
+
+### P8 | 2026-12-30 | pockyraa-dock-stabil.patch
+- Permintaan: dock kadang hilang padahal status hidup; PoKo menggantikan cakar saat hover.
+- Perubahan: perangkap error X11 di `_desktop_active` (dugaan penyebab: BadWindow mematikan proses), `_safe_tick`, pemulihan bila diminimalkan, log `~/.local/state/pockyraa/dock.log`, PoKo di FAB saat terbuka.
+- Berkas: `pockyraa_dock.py`, `INVENTARIS.md`.
+- Pengujian: sintaks dan GTK tiruan. P7 dilaporkan berjalan lancar oleh pengguna.
+- Status: menunggu uji pengguna. Bila dock masih hilang, minta isi `dock.log`.

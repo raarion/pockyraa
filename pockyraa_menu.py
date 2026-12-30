@@ -31,6 +31,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+import cairo  # noqa: E402
 
 __version__ = "2.0.0"
 APP_ID = "id.pockyraa.Menu"
@@ -156,6 +157,7 @@ TERMINALS: List[Tuple[str, Optional[str]]] = [
 ]
 DEFAULT_OPTS = {
     "icon_size": 44,
+    "avatar": "",
     "close_on_launch": True,
     "position": "left",
     "show_recent": True,
@@ -657,6 +659,8 @@ def load_menu_opts() -> dict:
                 opts[k] = max(40, min(96, int(v)))
             except ValueError:
                 pass
+        elif k == "avatar":
+            opts[k] = v
         elif k == "position" and v in ("left", "right"):
             opts[k] = v
         elif k in ("close_on_launch", "show_recent", "show_favorites", "animations"):
@@ -764,7 +768,7 @@ button.chip {
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 button.chip:hover { background-color: $hover; color: $tx; }
-button.chip.active { background-color: $ac; border-color: $ac; color: $onac; font-weight: 600; }
+button.chip.active { background-color: transparent; border-color: transparent; border-bottom: 2px solid $ac; color: $tx; font-weight: 600; }
 
 /* ---------- bagian & grid ---------- */
 .section { padding: 8px 24px 4px 24px; }
@@ -795,6 +799,12 @@ button.quick-card:hover { background-color: $ac_soft2; }
 .empty-desc { font-size: 12px; color: $tx3; }
 
 /* ---------- footer ---------- */
+.tabs { border-bottom: 1px solid $line_soft; padding-right: 8px; }
+.tabs button.chip { border-radius: 0; border-bottom: 2px solid transparent; }
+.qa { padding: 10px 14px 12px 14px; border-top: 1px solid $line_soft; }
+.qa .qa-card { background: $ac_soft; border: 1px solid $line_soft; border-radius: 12px; padding: 8px 10px; color: $tx; box-shadow: none; text-shadow: none; }
+.qa switch:checked { background: $ac; }
+.qa scale highlight { background: $ac; }
 .footer { padding: 8px 12px 9px 16px; border-top: 1px solid $line_soft; }
 .avatar {
     min-width: 34px; min-height: 34px; border-radius: 999px;
@@ -953,7 +963,7 @@ class MenuWindow(Gtk.ApplicationWindow):
         self.favorites = set(load_lines(FAVORITES_FILE))
         self.recent = load_lines(RECENT_FILE)[:MAX_RECENT]
         self._icons = IconCache()
-        self._category = "all"
+        self._category = "favorites" if self.favorites else "all"
         self._page = "apps"
         self._loaded = False
         self._view: List[App] = []
@@ -1011,10 +1021,10 @@ class MenuWindow(Gtk.ApplicationWindow):
             geo.width = work.width = 1920
             geo.height = work.height = 1080
         w = min(max(MIN_WIDTH, round(geo.width * WIDTH_RATIO)), work.width - 2 * MARGIN)
-        h = min(600, work.height - 2 * MARGIN)  # ringkas seperti panel island
+        h = work.height - 2 * MARGIN
         x = work.x + MARGIN if self.opts["position"] == "left" \
             else work.x + work.width - w - MARGIN
-        y = work.y + work.height - h - MARGIN
+        y = work.y + MARGIN
         self._win_w = w
         self.set_size_request(w, h)
         self.set_default_size(w, h)
@@ -1037,7 +1047,7 @@ class MenuWindow(Gtk.ApplicationWindow):
         header = Gtk.Box(spacing=10)
         cls(header, "header")
         self.search = Gtk.SearchEntry()
-        self.search.set_placeholder_text("Cari aplikasi, hitung, atau ketik > perintah")
+        self.search.set_placeholder_text("Cari aplikasi, hitung, atau > perintah")
         cls(self.search, "pk-search")
         self.search.connect("search-changed", lambda *_: self._on_search_changed())
         self.search.connect("activate", lambda *_: self._activate_current())
@@ -1046,7 +1056,6 @@ class MenuWindow(Gtk.ApplicationWindow):
             ("preferences-system-symbolic", "emblem-system-symbolic"),
             "Pengaturan  (Ctrl+,)", "round")
         self.btn_settings.connect("clicked", lambda *_: self.toggle_settings())
-        header.pack_start(self.btn_settings, False, False, 0)
         panel.pack_start(header, False, False, 0)
 
         # halaman
@@ -1056,6 +1065,8 @@ class MenuWindow(Gtk.ApplicationWindow):
         self.pages.add_named(self._build_apps_page(), "apps")
         panel.pack_start(self.pages, True, True, 0)
 
+        self.quick_panel = self._build_quick_panel()
+        panel.pack_start(self.quick_panel, False, False, 0)
         panel.pack_start(self._build_footer(), False, False, 0)
 
     def _icon_button(self, names: Sequence[str], tip: str, *extra: str) -> Gtk.Button:
@@ -1080,7 +1091,18 @@ class MenuWindow(Gtk.ApplicationWindow):
         chip_scroll.connect("scroll-event", self._on_chip_scroll)
         cls(chip_scroll, "chip-scroll")
         chip_scroll.add(self.chip_box)
-        page.pack_start(chip_scroll, False, False, 0)
+        tabs = Gtk.Box()
+        cls(tabs, "tabs")
+        tabs.pack_start(chip_scroll, True, True, 0)
+        more = self._icon_button(("go-next-symbolic",), "Kategori lain")
+
+        def slide(*_):
+            adj = chip_scroll.get_hadjustment()
+            end = adj.get_upper() - adj.get_page_size()
+            adj.set_value(0 if adj.get_value() >= end - 1 else adj.get_value() + 150)
+        more.connect("clicked", slide)
+        tabs.pack_end(more, False, False, 0)
+        page.pack_start(tabs, False, False, 0)
 
         # judul bagian
         sec = Gtk.Box()
@@ -1197,15 +1219,15 @@ class MenuWindow(Gtk.ApplicationWindow):
         user = GLib.get_real_name()
         login = GLib.get_user_name()
         display_name = login if user in ("", "Unknown") else user.split(",")[0]
-        avatar = Gtk.Label(label=(display_name[:1] or "?").upper())
-        avatar.set_size_request(34, 34)
-        cls(avatar, "avatar")
-        bar.pack_start(avatar, False, False, 0)
-        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        txt.set_valign(Gtk.Align.CENTER)
-        txt.pack_start(label(display_name, "user-name"), False, False, 0)
-        txt.pack_start(label(f"{login}@{socket.gethostname()}", "user-sub"), False, False, 0)
-        bar.pack_start(txt, True, True, 0)
+        self._initial = (display_name[:1] or "?").upper()
+        self.avatar = Gtk.DrawingArea()
+        self.avatar.set_size_request(34, 34)
+        self.avatar.set_valign(Gtk.Align.CENTER)
+        self.avatar.connect("draw", self._draw_avatar)
+        bar.pack_start(self.avatar, False, False, 0)
+        name = label(display_name, "user-name")
+        name.set_valign(Gtk.Align.CENTER)
+        bar.pack_start(name, True, True, 0)
 
         self.power_btn = Gtk.MenuButton()
         self.power_btn.set_relief(Gtk.ReliefStyle.NONE)
@@ -1333,6 +1355,130 @@ class MenuWindow(Gtk.ApplicationWindow):
         sw.connect("notify::active", lambda s, _p: self._set_opt(key, s.get_active()))
         return sw
 
+    def _draw_avatar(self, area, cr):
+        size, t = 34.0, THEMES[self.theme]
+        cr.arc(size / 2, size / 2, size / 2, 0, 2 * math.pi)
+        cr.clip()
+        path = self.opts.get("avatar", "")
+        if path:
+            try:
+                px = int(size * area.get_scale_factor())
+                pb = GdkPixbuf.Pixbuf.new_from_file(path)
+                k = px / min(pb.get_width(), pb.get_height())
+                pb = pb.scale_simple(max(px, round(pb.get_width() * k)), max(px, round(pb.get_height() * k)),
+                                     GdkPixbuf.InterpType.BILINEAR)
+                surf = Gdk.cairo_surface_create_from_pixbuf(pb, area.get_scale_factor(), None)
+                cr.set_source_surface(surf, (size - pb.get_width() / area.get_scale_factor()) / 2,
+                                      (size - pb.get_height() / area.get_scale_factor()) / 2)
+                cr.paint()
+                return False
+            except GLib.Error:
+                pass  # berkas hilang atau rusak: kembali ke inisial
+        cr.set_source_rgb(*t["ac"])
+        cr.paint()
+        cr.set_source_rgb(*t["onac"])
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(15)
+        ext = cr.text_extents(self._initial)
+        cr.move_to(size / 2 - ext.width / 2 - ext.x_bearing, size / 2 - ext.height / 2 - ext.y_bearing)
+        cr.show_text(self._initial)
+        return False
+
+    def _pick_avatar(self):
+        dlg = Gtk.FileChooserNative.new("Pilih foto profil", self, Gtk.FileChooserAction.OPEN, "Pilih", "Batal")
+        flt = Gtk.FileFilter()
+        flt.set_name("Gambar")
+        flt.add_pixbuf_formats()
+        dlg.add_filter(flt)
+        self._set_popover(True)  # jangan tutup menu saat dialog mengambil fokus
+        if dlg.run() == Gtk.ResponseType.ACCEPT:
+            self._set_opt("avatar", dlg.get_filename())
+            self.avatar.queue_draw()
+        dlg.destroy()
+        self._set_popover(False)
+        self.present()
+
+    def _clear_avatar(self):
+        self._set_opt("avatar", "")
+        self.avatar.queue_draw()
+
+    # ----- aksi cepat -----
+    def _build_quick_panel(self) -> Gtk.Widget:
+        def sh(cmd):
+            try:
+                return subprocess.run(cmd, capture_output=True, text=True, timeout=1.5,
+                                      env={**os.environ, "LC_ALL": "C"}).stdout
+            except (OSError, subprocess.SubprocessError):
+                return ""
+
+        def run(*cmd):
+            threading.Thread(target=sh, args=(list(cmd),), daemon=True).start()
+
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        cls(wrap, "qa")
+        wrap.pack_start(label("Aksi cepat", "section-title"), False, False, 0)
+        row = Gtk.Box(spacing=8, homogeneous=True)
+        gear = Gtk.Button(label="⚙  Pengaturan")
+        cls(gear, "qa-card")
+        gear.connect("clicked", lambda *_: self.toggle_settings())
+        row.pack_start(gear, True, True, 0)
+        switches = {}
+        for key, text in (("wifi", "Wi-Fi"), ("bt", "Bluetooth")):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            cls(card, "qa-card")
+            sw = Gtk.Switch()
+            sw.set_halign(Gtk.Align.END)
+            sw.set_sensitive(False)
+            card.pack_start(sw, False, False, 0)
+            card.pack_start(label(text, "user-name"), False, False, 0)
+            row.pack_start(card, True, True, 0)
+            switches[key] = sw
+        wrap.pack_start(row, False, False, 0)
+
+        sliders = Gtk.Box(spacing=8, homogeneous=True)
+        scales = {}
+        for key, text in (("vol", "Volume"), ("bri", "Pencahayaan")):
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            cls(card, "qa-card")
+            card.pack_start(label(text, "user-name"), False, False, 0)
+            sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0 if key == "vol" else 5, 100, 1)
+            sc.set_draw_value(False)
+            sc.set_sensitive(False)
+            card.pack_start(sc, False, False, 0)
+            sliders.pack_start(card, True, True, 0)
+            scales[key] = sc
+        wrap.pack_start(sliders, False, False, 0)
+
+        def apply(wifi, bt, vol, bri):
+            for sw, state, cmd in ((switches["wifi"], wifi, ("nmcli", "radio", "wifi")),
+                                   (switches["bt"], bt, ("bluetoothctl", "power"))):
+                if state is None:
+                    sw.set_tooltip_text("Tidak tersedia di sistem ini")
+                    continue
+                sw.set_active(state)
+                sw.set_sensitive(True)
+                sw.connect("notify::active", lambda w, _p, c=cmd: run(*c, "on" if w.get_active() else "off"))
+            for sc, value, cmd in ((scales["vol"], vol, ("pactl", "set-sink-volume", "@DEFAULT_SINK@")),
+                                   (scales["bri"], bri, ("brightnessctl", "set"))):
+                if value is None:
+                    sc.set_tooltip_text("Butuh pactl / brightnessctl dan izin yang sesuai")
+                    continue
+                sc.set_value(value)
+                sc.set_sensitive(True)
+                sc.connect("value-changed", lambda w, c=cmd: run(*c, f"{int(w.get_value())}%"))
+            return False
+
+        def read():
+            w = sh(["nmcli", "radio", "wifi"]).strip()
+            b = sh(["bluetoothctl", "show"])
+            v = re.search(r"(\d+)%", sh(["pactl", "get-sink-volume", "@DEFAULT_SINK@"]))
+            br = re.search(r"(\d+)%", sh(["brightnessctl", "-m"]))
+            GLib.idle_add(apply, w == "enabled" if w else None, "Powered: yes" in b if "Powered:" in b else None,
+                          int(v.group(1)) if v else None, int(br.group(1)) if br else None)
+
+        threading.Thread(target=read, daemon=True).start()
+        return wrap
+
     def _build_settings(self) -> Gtk.Widget:
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         head = Gtk.Box(spacing=8)
@@ -1403,6 +1549,16 @@ class MenuWindow(Gtk.ApplicationWindow):
             self._row("Tampilkan Favorit", "Chip kategori aplikasi favorit",
                       self._switch("show_favorites")),
         ]), False, False, 0)
+
+        inner.pack_start(label("PROFIL", "group-label"), False, False, 0)
+        pics = Gtk.Box(spacing=6)
+        for text, cb in (("Pilih gambar", self._pick_avatar), ("Hapus", self._clear_avatar)):
+            b = Gtk.Button(label=text)
+            b.set_relief(Gtk.ReliefStyle.NONE)
+            cls(b, "pk-btn", "text")
+            b.connect("clicked", lambda _b, f=cb: f())
+            pics.pack_start(b, False, False, 0)
+        inner.pack_start(self._card([self._row("Foto profil", "Tanpa gambar: inisial nama", pics)]), False, False, 0)
 
         # pemeliharaan
         inner.pack_start(label("PEMELIHARAAN", "group-label"), False, False, 0)
@@ -1536,6 +1692,7 @@ class MenuWindow(Gtk.ApplicationWindow):
         chips = self._categories()
         if self._category not in dict(chips):
             self._category = "all"
+        chips = sorted(chips, key=lambda c: c[0] != "favorites")
         for key, text in chips:
             b = Gtk.Button(label=text)
             b.set_relief(Gtk.ReliefStyle.NONE)
@@ -1718,12 +1875,29 @@ class MenuWindow(Gtk.ApplicationWindow):
         if lo <= idx <= hi and idx < len(self._view):
             obj = self._icons.get(self._view[idx].icon, self.opts["icon_size"],
                                   self.get_scale_factor())
-        if isinstance(obj, GdkPixbuf.Pixbuf):
-            cell.set_property("surface", None)
-            cell.set_property("pixbuf", obj)
-        else:
-            cell.set_property("pixbuf", None)
-            cell.set_property("surface", obj)
+        cell.set_property("pixbuf", None)
+        cell.set_property("surface", None if obj is None else self._tile(obj))
+
+    def _tile(self, obj):
+        """Ikon aplikasi di atas kotak bersudut bulat."""
+        size, scale = self.opts["icon_size"], self.get_scale_factor()
+        cache = self.__dict__.setdefault("_tiles", {})
+        key = (id(obj), size, scale, self.theme)
+        if key not in cache:
+            side = size + 18
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, side * scale, side * scale)
+            surf.set_device_scale(scale, scale)
+            cr = cairo.Context(surf)
+            for cx, cy, a0 in ((side - 14, 14, -90), (side - 14, side - 14, 0), (14, side - 14, 90), (14, 14, 180)):
+                cr.arc(cx, cy, 14, math.radians(a0), math.radians(a0 + 90))
+            cr.close_path()
+            cr.set_source_rgba(*THEMES[self.theme]["ac"], 0.10)
+            cr.fill()
+            icon = Gdk.cairo_surface_create_from_pixbuf(obj, scale, None) if isinstance(obj, GdkPixbuf.Pixbuf) else obj
+            cr.set_source_surface(icon, 9, 9)
+            cr.paint()
+            cache[key] = (surf, obj)
+        return cache[key][0]
 
     def _on_scroller_allocate(self, _sc, alloc) -> None:
         self._relayout(alloc.width - 6)
@@ -1740,7 +1914,7 @@ class MenuWindow(Gtk.ApplicationWindow):
             return
         self._layout_key = key
         self._cols = cols
-        self.cell_icon.set_fixed_size(size, size)
+        self.cell_icon.set_fixed_size(size + 18, size + 18)
         self.cell_text.set_fixed_size(item_w - 2, -1)
         self.grid.set_item_width(item_w)
         self.grid.queue_resize()
