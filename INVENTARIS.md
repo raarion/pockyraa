@@ -149,3 +149,11 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `tools/ukur.py`, `INVENTARIS.md`.
 - Pengujian: dijalankan di Linux terhadap proses tiruan. P8 dan perbaikan sebelumnya dinyatakan lolos oleh pengguna dan sudah di-push.
 - Status: menunggu laporan pengukuran pertama. Berikutnya: rapikan dan rilis (jalan di latar belakang + autostart, DeprecationWarning, installer, README).
+
+### P10 | 2026-12-30 | pockyraa-hemat-cpu.patch
+- Permintaan: menindaklanjuti laporan 20261230-134111 (AMD A6-7310, RAM 1,6 GB).
+- Data awal (CPU termasuk perintah luar): diam 2,9%; musik 14,5%; island 22,2%; dock 27,0%; PSS 40-42 MB, menu terbuka 83 MB. Xorg 28% saat diam, penyebabnya belum diketahui.
+- Perubahan: dock tick adaptif (`_wake`) dan gambar ulang sebagian (`_damage`); island fps adaptif, perintah luar lebih jarang; `ukur.py` tidak lagi menghitung ganda CPU menu, tambah skenario `tanpa`.
+- Berkas: `pockyraa.py`, `pockyraa_dock.py`, `tools/ukur.py`, `INVENTARIS.md`.
+- Pengujian: sintaks dan GTK tiruan.
+- Status: menunggu pengukuran ulang. Periksa sisa gambar (jejak) di sekitar dock.

@@ -2613,7 +2613,7 @@ class PockyRaaFABDock(Gtk.Window):
         except Exception:
             pass
         GLib.idle_add(self._startup_index)
-        GLib.timeout_add(33, self._safe_tick)
+        self._tick_id = GLib.timeout_add(33, self._safe_tick)
 
     def _startup_index(self):
         """Membangun indeks aplikasi & daftar jendela setelah jendela tampil (tidak menahan startup)."""
@@ -2764,7 +2764,41 @@ class PockyRaaFABDock(Gtk.Window):
                 self.set_keep_above(True)
         except Exception:
             traceback.print_exc()
-        return True
+        moving = (self.hover_inside or self.dragging or self.popover is not None
+                  or 0.0 < self.expand_prog < 1.0 or 0.0 < self.hide_prog < 1.0 or self.bubble_prog > 0.0)
+        self._slow = not moving
+        self._tick_id = GLib.timeout_add(33 if moving else 250, self._safe_tick)
+        return False
+
+    def _wake(self, *_):
+        """Ada interaksi: langsung kembali ke 30 fps."""
+        if not getattr(self, "_slow", False):
+            return False
+        self._slow = False
+        if getattr(self, "_tick_id", None):
+            GLib.source_remove(self._tick_id)
+        self._tick_id = GLib.timeout_add(16, self._safe_tick)
+        return False
+
+    def _damage(self):
+        """Gambar ulang hanya area dock, bukan seluruh layar."""
+        fsz = self.cfg["fab_size"]
+        fx, fy = self.fab_x, self.fab_y
+        areas = [(fx - 30, fy - 30, fsz + 60, fsz + 60)]
+        if self.expand_prog > 0.0 or self.locked:
+            areas += [(x - 90, y - 50, w + 180, h + 100) for _d, (x, y, w, h) in self._arm_rects(full=True)]
+        if self.bubble_prog > 0.0:
+            areas.append((fx - 340, fy - 130, fsz + 680, fsz + 260))
+        if self.popover is not None:
+            x, y, w, h = self._popover_rect()
+            areas.append((x - 24, y - 24, w + 48, h + 48))
+        if self.hide_prog > 0.0:
+            hx, hy = self._hidden_center()
+            areas.append((hx - fsz, hy - fsz, 2 * fsz, 2 * fsz))
+        # area lama ikut digambar supaya sisanya terhapus
+        for x, y, w, h in areas + getattr(self, "_damaged", []):
+            self.queue_draw_area(int(x), int(y), int(w) + 1, int(h) + 1)
+        self._damaged = areas
 
     def _hidden_center(self):
         """Pusat FAB saat tertanam di tepi/sudut: hanya lengkung kecil yang tampak."""
@@ -3200,7 +3234,10 @@ class PockyRaaFABDock(Gtk.Window):
 
         self._update_input_region()
         if force or moving or want_open or self.expand_prog > 0.0 or self.bubble_prog > 0.0 or self.dragging:
-            self.queue_draw()
+            if force:
+                self.queue_draw()
+            else:
+                self._damage()
         return True
 
     # ------------------------------------------------------------
@@ -3617,6 +3654,7 @@ class PockyRaaFABDock(Gtk.Window):
 
     def on_motion(self, _widget, event):
         """Menangani drag FAB dan deteksi hover-to-expand."""
+        self._wake()
         px, py = float(event.x), float(event.y)
         self.mouse = (px, py)
         if self.dragging:
@@ -3644,11 +3682,12 @@ class PockyRaaFABDock(Gtk.Window):
         new_hov = hb["id"] if hb else None
         if new_hov != self.hover_id:
             self.hover_id = new_hov
-            self.queue_draw()
+            self._damage()
         return False
 
     def on_leave(self, _widget, _event):
         """Mengaktifkan hysteresis sebelum kapsul menutup kembali."""
+        self._wake()
         self.hover_inside = False
         self.hover_id = None
         self.leave_deadline = time.monotonic() + 0.22
@@ -3656,6 +3695,7 @@ class PockyRaaFABDock(Gtk.Window):
 
     def on_button_press(self, _widget, event):
         """Klik kiri: drag FAB / tombol / flyout. Klik kanan: menu konteks."""
+        self._wake()
         px, py = float(event.x), float(event.y)
         if event.button == 3:
             hb = self._hit(px, py)
@@ -3688,6 +3728,7 @@ class PockyRaaFABDock(Gtk.Window):
 
     def on_button_release(self, _widget, _event):
         """Akhiri drag & simpan posisi. Klik tanpa geser = PoKo ganti omongan."""
+        self._wake()
         if self.dragging:
             self.dragging = False
             if self.drag_moved:

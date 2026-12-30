@@ -23,6 +23,7 @@ SKENARIO = {
     "dock": "Arahkan kursor ke FAB berulang kali, atau klik FAB agar terkunci.",
     "menu": "Buka menu, gulir, cari aplikasi, tutup, lalu ulangi.",
     "lama": "Pakai komputer seperti biasa.",
+    "tanpa": "Matikan PockyRaa (pkill -f 'pockyraa.*\\.py'). Ini angka pembanding desktop kosong.",
 }
 BAWAAN = ["diam", "musik", "island", "dock", "menu"]
 # skrip PockyRaa, plus server tampilan sebagai pembanding (biaya menggambar ikut ke sana)
@@ -75,6 +76,7 @@ def potret(pid):
             if baris.startswith("voluntary_ctxt_switches:"):
                 bangun += int(baris.split()[1])
     return {
+        "induk": int(f[1]),
         "cpu": int(f[11]) + int(f[12]),    # utime + stime
         "anak": int(f[13]) + int(f[14]),   # perintah luar (wmctrl, pactl, nmcli, dst.)
         "thread": int(f[17]),
@@ -86,7 +88,7 @@ def potret(pid):
 
 
 def ukur(nama_skenario, durasi, jeda, tulis):
-    lama, waktu_lalu, data = {}, time.monotonic(), {}
+    lama, waktu_lalu, data, titip = {}, time.monotonic(), {}, {}
     selesai = waktu_lalu + durasi
     for pid in cari_proses():
         lama[pid] = potret(pid)
@@ -94,8 +96,13 @@ def ukur(nama_skenario, durasi, jeda, tulis):
         time.sleep(jeda)
         kini = time.monotonic()
         dt, waktu_lalu = kini - waktu_lalu, kini
-        jumlah = {}
-        for pid, nama in cari_proses().items():
+        jumlah, ada = {}, cari_proses()
+        # anak yang juga diukur (menu dari island) jangan dihitung dua kali saat ia selesai
+        for pid in [p for p in lama if p not in ada]:
+            mati = lama.pop(pid)
+            if mati:
+                titip[mati["induk"]] = titip.get(mati["induk"], 0) + mati["cpu"] + mati["anak"]
+        for pid, nama in ada.items():
             p = potret(pid)
             if p is None:
                 continue
@@ -103,8 +110,12 @@ def ukur(nama_skenario, durasi, jeda, tulis):
             if q is None:
                 continue
             s = jumlah.setdefault(nama, dict.fromkeys(("cpu", "anak", "bangun", "rss", "pss", "uss", "thread"), 0.0))
-            for k in ("cpu", "anak"):
-                s[k] += 100.0 * max(0, p[k] - q[k]) / HZ / dt
+            anak = max(0, p["anak"] - q["anak"])
+            potong = min(anak, titip.get(pid, 0))
+            if potong:
+                titip[pid] -= potong
+            s["cpu"] += 100.0 * max(0, p["cpu"] - q["cpu"]) / HZ / dt
+            s["anak"] += 100.0 * (anak - potong) / HZ / dt
             s["bangun"] += max(0, p["bangun"] - q["bangun"]) / dt
             for k in ("rss", "pss", "uss", "thread"):
                 s[k] += p[k]
@@ -164,7 +175,7 @@ def main():
     a = ap.parse_args()
     if a.durasi < a.jeda * 2:
         ap.error("--durasi minimal dua kali --jeda")
-    if not set(cari_proses().values()) & set(SKRIP.values()):
+    if a.skenario != ["tanpa"] and not set(cari_proses().values()) & set(SKRIP.values()):
         raise SystemExit("PockyRaa belum berjalan. Jalankan dulu, lalu ulangi.")
 
     folder = Path(a.keluaran)

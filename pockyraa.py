@@ -604,7 +604,11 @@ class SystemMonitor:
     def refresh_media(self):
         """Memperbarui status, judul, dan artis dari MPRIS, lalu PulseAudio."""
         player = self._mpris_player()
-        app = "" if player and player[1] == "Playing" else self._pulse_stream()
+        app = ""
+        if not (player and player[1] == "Playing"):
+            if time.monotonic() - getattr(self, "_pulse_at", -9.0) >= 6.0:
+                self._pulse_at, self._pulse_app = time.monotonic(), self._pulse_stream()
+            app = self._pulse_app
         if player and not app:
             name, status, meta = player
             url = str(meta.get("xesam:url", ""))
@@ -630,7 +634,11 @@ class SystemMonitor:
     def refresh(self, force: bool = False, is_open: bool = False):
         """Menyegarkan seluruh metrik sistem dengan interval adaptif (idle vs open)."""
         now = time.monotonic()
-        interval = 1.2 if is_open else 3.5
+        # media murah (D-Bus) dan harus sigap; sisanya memanggil perintah luar, jadi jarang
+        if force or (now - getattr(self, "_media_at", 0.0)) >= (1.5 if is_open else 3.0):
+            self._media_at = now
+            self.refresh_media()
+        interval = 4.0 if is_open else 15.0
         if not force and (now - self.last_refresh) < interval:
             return
         self.last_refresh = now
@@ -647,14 +655,13 @@ class SystemMonitor:
 
         self.wifi = (run_cmd("nmcli -t -f WIFI g 2>/dev/null", timeout=0.6) == "enabled")
         if self.wifi:
-            active_line = run_cmd("nmcli -t -f ACTIVE,SSID dev wifi 2>/dev/null | grep '^yes:' | head -1", timeout=0.8)
+            active_line = run_cmd("nmcli -t -f ACTIVE,SSID dev wifi list --rescan no 2>/dev/null | grep '^yes:' | head -1", timeout=0.8)
             self.wifi_ssid = active_line.split(":", 1)[1] if ":" in active_line else ""
         else:
             self.wifi_ssid = ""
 
         self.bt = ("Powered: yes" in run_cmd("bluetoothctl show 2>/dev/null", timeout=0.6))
         self.bat = self._read_battery()
-        self.refresh_media()
 
         if is_open:
             self.cpu_cur = round(self._read_cpu_pct(), 1)
@@ -2019,11 +2026,9 @@ class PockyRaaIsland(Gtk.Window):
         self._update_input_region()
         self.queue_draw()
 
-        animating = (
-            s.open
-            or s.poko_bounce > 0.0
+        moving = (
+            s.poko_bounce > 0.0
             or s.blink_phase > 0.0
-            or s.sys.media_status == "Playing"
             or abs(s.tgt_w - s.cur_w) > 0.5
             or abs(s.tgt_h - s.cur_h) > 0.5
             or getattr(s, "vel_w", 0.0) != 0.0
@@ -2032,7 +2037,8 @@ class PockyRaaIsland(Gtk.Window):
             or s.slime_prog > 0.01
             or s.module_notice is not None
         )
-        next_ms = 33 if animating else 500
+        # 30 fps hanya saat bergerak; visualizer 15 fps; panel diam 8 fps
+        next_ms = 33 if moving else 66 if s.sys.media_status == "Playing" else 125 if s.open else 500
         self._tick_source_id = GLib.timeout_add(next_ms, self.on_tick)
         return False
 
