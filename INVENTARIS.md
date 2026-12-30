@@ -142,3 +142,10 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `pockyraa_dock.py`, `INVENTARIS.md`.
 - Pengujian: sintaks dan GTK tiruan. P7 dilaporkan berjalan lancar oleh pengguna.
 - Status: menunggu uji pengguna. Bila dock masih hilang, minta isi `dock.log`.
+
+### P9 | 2026-12-30 | pockyraa-ukur-performa.patch
+- Permintaan: cara mengukur performa dengan hasil otomatis tertulis ke berkas.
+- Perubahan: `tools/ukur.py` (CPU, perintah luar, bangun/detik, PSS/USS/RSS, thread; laporan `.md` + `.csv` di `~/pockyraa-ukur/`).
+- Berkas: `tools/ukur.py`, `INVENTARIS.md`.
+- Pengujian: dijalankan di Linux terhadap proses tiruan. P8 dan perbaikan sebelumnya dinyatakan lolos oleh pengguna dan sudah di-push.
+- Status: menunggu laporan pengukuran pertama. Berikutnya: rapikan dan rilis (jalan di latar belakang + autostart, DeprecationWarning, installer, README).
