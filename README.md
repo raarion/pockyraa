@@ -84,7 +84,7 @@ Lewat pipe: `curl -fsSL <url> | bash -s -- --no-autostart`
 
 - **Kotak hitam di sekeliling jendela:** aktifkan *Settings → Window Manager Tweaks → Compositor*.
 - **Tidak muncul:** jalankan `pockyraa --stop`, lalu `pockyraa --foreground` dan baca pesannya. Log tersimpan di `~/.local/state/pockyraa/`.
-- **Slider pencahayaan mati:** pasang `brightnessctl`.
+- **Slider pencahayaan tidak berpengaruh:** cek `ls /sys/class/backlight` dan jalankan `pockyraa-menu` dari terminal untuk membaca pesannya.
 - **Wi-Fi / Bluetooth diam:** perlu `nmcli` dan `bluetoothctl` (bawaan Mint).
 - **Perintah tidak ditemukan:** logout lalu login lagi.
 

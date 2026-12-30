@@ -172,3 +172,10 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `src/common.sh`, `installers/*`, tiga berkas `.py`, `README.md`, `INVENTARIS.md`.
 - Pengujian: sintaks; wrapper dan ikon diuji dengan HOME tiruan.
 - Status: menunggu uji pengguna. Sisa antrean rilis: tangkapan layar baru di README, uji di Debian/Ubuntu. Kalimat README soal "diuji otomatis di Ubuntu 24.04" berasal dari versi lama dan belum diulang.
+
+### P13 | 2026-12-30 | pockyraa-pencahayaan.patch
+- Permintaan: slider pencahayaan di menu tidak berfungsi walau `brightnessctl` terpasang.
+- Perubahan: baca dari `/sys/class/backlight`, atur lewat logind `SetBrightness`, `brightnessctl` hanya cadangan; kegagalan dicetak. Dugaan penyebab: izin tulis (belum dikonfirmasi).
+- Berkas: `pockyraa_menu.py`, `README.md`, `INVENTARIS.md`.
+- Pengujian: sysfs dan D-Bus tiruan.
+- Status: menunggu uji pengguna. Bila gagal, minta `ls /sys/class/backlight`, `id -nG`, dan pesan terminal. Tangkapan layar README ditunda atas permintaan pengguna.

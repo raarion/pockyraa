@@ -649,6 +649,50 @@ def write_prefs_theme(theme: str) -> None:
     atomic_write(PREFS_FILE, "\n".join(lines) + "\n")
 
 
+BACKLIGHT_DIR = Path("/sys/class/backlight")
+
+
+def backlights() -> List[Tuple[Path, int]]:
+    """(folder, nilai maksimum) tiap lampu layar; urutan: firmware, platform, raw."""
+    found = []
+    for dev in BACKLIGHT_DIR.glob("*"):
+        try:
+            top = int((dev / "max_brightness").read_text())
+            kind = (dev / "type").read_text().strip()
+        except (OSError, ValueError):
+            continue
+        if top > 0:
+            found.append(({"firmware": 0, "platform": 1}.get(kind, 2), dev.name, dev, top))
+    return [(dev, top) for _rank, _name, dev, top in sorted(found)]
+
+
+def read_brightness() -> Optional[int]:
+    for dev, top in backlights():
+        try:
+            return round(100 * int((dev / "brightness").read_text()) / top)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def set_brightness(percent: int) -> None:
+    """Lewat logind (tanpa sudo atau grup video); brightnessctl sebagai cadangan."""
+    for dev, top in backlights():
+        value = max(1, round(top * percent / 100))
+        try:
+            bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+            bus.call_sync("org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                          "org.freedesktop.login1.Session", "SetBrightness",
+                          GLib.Variant("(ssu)", ("backlight", dev.name, value)),
+                          None, Gio.DBusCallFlags.NONE, 1500, None)
+        except GLib.Error as err:
+            done = subprocess.run(["brightnessctl", "-d", dev.name, "set", str(value)],
+                                  capture_output=True, text=True, timeout=2) if shutil.which("brightnessctl") else None
+            if done is None or done.returncode != 0:
+                print(f"pencahayaan {dev.name} gagal: {err.message}; {done.stderr.strip() if done else ''}",
+                      file=sys.stderr)
+
+
 def load_menu_opts() -> dict:
     opts = dict(DEFAULT_OPTS)
     for line in read_text(MENU_OPTS_FILE).splitlines():
@@ -1460,22 +1504,25 @@ class MenuWindow(Gtk.ApplicationWindow):
                 sw.set_sensitive(True)
                 sw.connect("notify::active", lambda w, _p, c=cmd: run(*c, "on" if w.get_active() else "off"))
             for sc, value, cmd in ((scales["vol"], vol, ("pactl", "set-sink-volume", "@DEFAULT_SINK@")),
-                                   (scales["bri"], bri, ("brightnessctl", "set"))):
+                                   (scales["bri"], bri, None)):
                 if value is None:
-                    sc.set_tooltip_text("Butuh pactl / brightnessctl dan izin yang sesuai")
+                    sc.set_tooltip_text("Volume butuh pactl; pencahayaan butuh /sys/class/backlight")
                     continue
                 sc.set_value(value)
                 sc.set_sensitive(True)
-                sc.connect("value-changed", lambda w, c=cmd: run(*c, f"{int(w.get_value())}%"))
+                if cmd is None:
+                    sc.connect("value-changed", lambda w: threading.Thread(
+                        target=set_brightness, args=(int(w.get_value()),), daemon=True).start())
+                else:
+                    sc.connect("value-changed", lambda w, c=cmd: run(*c, f"{int(w.get_value())}%"))
             return False
 
         def read():
             w = sh(["nmcli", "radio", "wifi"]).strip()
             b = sh(["bluetoothctl", "show"])
             v = re.search(r"(\d+)%", sh(["pactl", "get-sink-volume", "@DEFAULT_SINK@"]))
-            br = re.search(r"(\d+)%", sh(["brightnessctl", "-m"]))
             GLib.idle_add(apply, w == "enabled" if w else None, "Powered: yes" in b if "Powered:" in b else None,
-                          int(v.group(1)) if v else None, int(br.group(1)) if br else None)
+                          int(v.group(1)) if v else None, read_brightness())
 
         threading.Thread(target=read, daemon=True).start()
         return wrap
