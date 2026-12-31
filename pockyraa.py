@@ -76,7 +76,7 @@ DIM = {
     "pill_max": 360,      # lebar terbesar pil saat ada aktivitas
     "idle_h": 36,
     "slime_pad_l": 64,
-    "open_h": 500,
+    "open_h": 620,      # batas tinggi panel; dikecilkan bila layar pendek
     "edge_gap": 10,
     "pad": 16,
     "radius": 28,
@@ -789,6 +789,14 @@ class SystemMonitor:
 # ============================================================
 # 4. STATE APLIKASI & FILE I/O
 # ============================================================
+FONT_SIZES = (("kecil", "Huruf kecil", 0.92), ("sedang", "Sedang", 1.0), ("besar", "Besar", 1.08))
+FONT_SCALE = 0.92  # diubah lewat pengaturan di tab Gaya
+TAB_KEYS = ("home", "day", "focus", "notes", "tools", "look")
+FIXED_TAB = "look"  # tab Gaya memuat pengaturan, jadi tidak bisa disembunyikan
+PILL_ITEMS = (("media", "Media"), ("focus", "Fokus"), ("prayer", "Sholat"),
+              ("charger", "Charger"), ("battery", "Baterai lemah"))
+
+
 class PockyState:
     """Menyimpan seluruh state UI, preferensi, data pengguna, dan status modul."""
 
@@ -801,6 +809,12 @@ class PockyState:
         self.custom_loc = None
         self.open = False
         self.tab = "home"
+        self.tab_order = list(TAB_KEYS)
+        self.tab_hidden = set()
+        self.pill_off = set()
+        self.set_font("kecil")
+        self._prefs_seen = {}
+        self._prefs_mtime = 0
 
         # Status modul ekosistem opsional & notifikasi pintar
         self.menu_enabled = False
@@ -864,7 +878,9 @@ class PockyState:
 
     def theme_colors(self):
         """Mengembalikan palet warna RGB untuk tema yang sedang aktif."""
-        return THEMES.get(self.theme, THEMES["poko"])
+        t = THEMES.get(self.theme, THEMES["poko"])
+        # di dalam kartu, ubin berwarna "sf" dinaikkan agar tidak menyatu dengan latar kartu
+        return {**t, "sf": t["sf2"]} if getattr(self, "in_card", False) else t
 
     def active_location(self):
         """Mengembalikan lokasi aktif (kustom atau preset kota)."""
@@ -907,20 +923,106 @@ class PockyState:
         if not PREFS_FILE.exists():
             self.save_prefs()
 
+    def set_font(self, key: str):
+        global FONT_SCALE
+        for k, _, scale in FONT_SIZES:
+            if k == key:
+                self.font_size, FONT_SCALE = k, scale
+
+    def visible_tabs(self) -> list:
+        return [k for k in self.tab_order if k not in self.tab_hidden]
+
+    def ensure_visible_tab(self):
+        if self.tab not in self.visible_tabs():
+            self.tab = self.visible_tabs()[0]
+
+    def prefs_values(self) -> dict:
+        """Preferensi milik island dalam bentuk teks, persis seperti di prefs.txt."""
+        return {
+            "theme": self.theme,
+            "font": self.font_size,
+            "position": self.position,
+            "autohide": "1" if self.auto_hide_fs else "0",
+            "city": str(self.city_idx),
+            "water": str(self.water),
+            "accessory": self.accessory,
+            "slime_cmd": self.slime_cmd,
+            "menu_enabled": "1" if self.menu_enabled else "0",
+            "dock_enabled": "1" if self.dock_enabled else "0",
+            "tab_order": ",".join(self.tab_order),
+            "tab_hidden": ",".join(k for k in TAB_KEYS if k in self.tab_hidden),
+            "pill_off": ",".join(k for k, _ in PILL_ITEMS if k in self.pill_off),
+        }
+
+    def apply_pref(self, k: str, v: str):
+        """Menerapkan satu baris preferensi; nilai tidak dikenal diabaikan."""
+        if k == "theme" and v in THEMES:
+            self.theme = v
+        elif k == "font":
+            self.set_font(v)
+        elif k == "position" and v in POSITIONS:
+            self.position = v
+        elif k == "autohide":
+            self.auto_hide_fs = (v == "1")
+        elif k == "city" and v.isdigit() and int(v) < len(CITIES):
+            self.city_idx = int(v)
+        elif k == "water" and v.isdigit():
+            self.water = min(8, int(v))
+        elif k == "accessory" and v in ACCESSORIES:
+            self.accessory = v
+        elif k == "slime_cmd" and v:
+            self.slime_cmd = v
+        elif k == "menu_enabled":
+            self.menu_enabled = (v == "1")
+        elif k == "dock_enabled":
+            self.dock_enabled = (v == "1")
+        elif k == "tab_order":
+            known = [x for x in dict.fromkeys(v.split(",")) if x in TAB_KEYS]
+            self.tab_order = known + [x for x in TAB_KEYS if x not in known]
+        elif k == "tab_hidden":
+            self.tab_hidden = {x for x in v.split(",") if x in TAB_KEYS and x != FIXED_TAB}
+        elif k == "pill_off":
+            self.pill_off = {x for x in v.split(",") if x in dict(PILL_ITEMS)}
+
+    def read_prefs(self) -> dict:
+        try:
+            text = PREFS_FILE.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return {}
+        pairs = (line.split("=", 1) for line in text.splitlines() if "=" in line)
+        return {k.strip(): v.strip() for k, v in pairs}
+
+    def prefs_stamp(self) -> int:
+        try:
+            return PREFS_FILE.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def sync_prefs(self) -> set:
+        """Mengambil perubahan dari luar (menu, installer). Perubahan lokal yang belum disimpan menang."""
+        self._prefs_mtime = self.prefs_stamp()
+        changed = set()
+        for k, v in self.read_prefs().items():
+            if v == self._prefs_seen.get(k):
+                continue
+            current = self.prefs_values()
+            if k in current and current[k] == self._prefs_seen.get(k):
+                self.apply_pref(k, v)
+                if self.prefs_values()[k] != current[k]:
+                    changed.add(k)
+            self._prefs_seen[k] = v
+        return changed
+
     def save_prefs(self):
-        """Menyimpan seluruh preferensi pengguna dan status modul ke prefs.txt."""
-        PREFS_FILE.write_text(
-            f"theme={self.theme}\n"
-            f"position={self.position}\n"
-            f"autohide={1 if self.auto_hide_fs else 0}\n"
-            f"city={self.city_idx}\n"
-            f"water={self.water}\n"
-            f"accessory={self.accessory}\n"
-            f"slime_cmd={self.slime_cmd}\n"
-            f"menu_enabled={1 if self.menu_enabled else 0}\n"
-            f"dock_enabled={1 if self.dock_enabled else 0}\n",
-            encoding="utf-8",
-        )
+        """Menyimpan preferensi tanpa menimpa perubahan dari luar atau membuang baris lain."""
+        self.sync_prefs()
+        data = self.read_prefs()
+        data.update(self.prefs_values())
+        tmp = PREFS_FILE.with_name("prefs.txt.island.tmp")
+        tmp.write_text("".join(f"{k}={v}\n" for k, v in data.items()), encoding="utf-8")
+        tmp.replace(PREFS_FILE)
+        self._prefs_seen = data
+        self._prefs_mtime = self.prefs_stamp()
 
     def save_location(self):
         """Menyimpan konfigurasi lokasi kustom ke location.txt."""
@@ -1020,37 +1122,12 @@ class PockyState:
     def load_all(self):
         """Memuat preferensi, lokasi, tugas, perintah cepat, catatan, dan rak berkas."""
         self.ensure_files()
-        if PREFS_FILE.exists():
-            for line in PREFS_FILE.read_text(encoding="utf-8").splitlines():
-                if "=" in line:
-                    k, v = line.split("=", 1)
-                    k, v = k.strip(), v.strip()
-                    if k == "theme" and v in THEMES:
-                        self.theme = v
-                    elif k == "position" and v in POSITIONS:
-                        self.position = v
-                    elif k == "autohide":
-                        self.auto_hide_fs = (v == "1")
-                    elif k == "city":
-                        try:
-                            idx = int(v)
-                            if 0 <= idx < len(CITIES):
-                                self.city_idx = idx
-                        except ValueError:
-                            pass
-                    elif k == "water":
-                        try:
-                            self.water = max(0, min(8, int(v)))
-                        except ValueError:
-                            pass
-                    elif k == "accessory" and v in ACCESSORIES:
-                        self.accessory = v
-                    elif k == "slime_cmd" and v:
-                        self.slime_cmd = v
-                    elif k == "menu_enabled":
-                        self.menu_enabled = (v == "1")
-                    elif k == "dock_enabled":
-                        self.dock_enabled = (v == "1")
+        data = self.read_prefs()
+        for k, v in data.items():
+            self.apply_pref(k, v)
+        self._prefs_seen = {**self.prefs_values(), **data}
+        self._prefs_mtime = self.prefs_stamp()
+        self.ensure_visible_tab()
         self.load_location()
         self.todos = self.load_todos()
         self.quickcmd = self.load_quickcmd()
@@ -1061,6 +1138,7 @@ class PockyState:
         """Mengubah state jendela antara mode kapsul (idle) dan panel penuh (open)."""
         self.open = bool(is_open)
         if self.open:
+            self.ensure_visible_tab()
             self.slime_hover_active = False
             self.slime_prog = 0.0
             self.tgt_w = float(DIM["open_w"])
@@ -1143,7 +1221,7 @@ def draw_text(cr: cairo.Context, text: str, x: float, y: float, size: float = 12
     slant = cairo.FONT_SLANT_ITALIC if italic else cairo.FONT_SLANT_NORMAL
     weight = cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL
     cr.select_font_face(FONT_FAMILY, slant, weight)
-    cr.set_font_size(size)
+    cr.set_font_size(size * FONT_SCALE)
     ext = cr.text_extents(str(text))
     if align == "center":
         x = x - ext.width / 2.0
@@ -1183,7 +1261,7 @@ def text_width(cr: cairo.Context, text: str, size: float = 12, bold: bool = Fals
     slant = cairo.FONT_SLANT_ITALIC if italic else cairo.FONT_SLANT_NORMAL
     weight = cairo.FONT_WEIGHT_BOLD if bold else cairo.FONT_WEIGHT_NORMAL
     cr.select_font_face(FONT_FAMILY, slant, weight)
-    cr.set_font_size(size)
+    cr.set_font_size(size * FONT_SCALE)
     return cr.text_extents(str(text)).width
 
 
@@ -1468,6 +1546,7 @@ class PockyRaaIsland(Gtk.Window):
             self.set_visual(visual)
 
         self.win_w = DIM["pill_max"] + DIM["slime_pad_l"]
+        DIM["open_h"] = min(DIM["open_h"], self.get_screen().get_height() - 48)
         self.win_h = DIM["idle_h"] + DIM["edge_gap"] + 16
         self.set_default_size(self.win_w, self.win_h)
         self.resize(self.win_w, self.win_h)
@@ -1647,6 +1726,8 @@ class PockyRaaIsland(Gtk.Window):
     def _add_hitbox(self, x: float, y: float, w: float, h: float, cb, hb_id: str,
                     layer: str = "scroll", right_cb=None):
         """Mendaftarkan area klik interaktif (hitbox) pada layer tertentu."""
+        if layer == "scroll":
+            x += getattr(self, "_hb_dx", 0.0)
         self.state.hitboxes.append({
             "x": x,
             "y": y,
@@ -1986,6 +2067,15 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         s.anim_t += dt
         self._sync_editor()
+        if now_m - getattr(self, "_last_prefs_check", 0.0) > 1.5:
+            self._last_prefs_check = now_m
+            if s.prefs_stamp() != s._prefs_mtime:
+                changed = s.sync_prefs()
+                if "position" in changed:
+                    self._apply_window_position()
+                if changed:
+                    self._act_at = -9.0
+                    s.ensure_visible_tab()
         if not s.open:
             act = self._activity()
             s.tgt_w = float(DIM["pill_max"] if act else DIM["idle_w"])
@@ -2063,6 +2153,7 @@ class PockyRaaIsland(Gtk.Window):
             or abs(slime_tgt - s.slime_prog) > 0.005
             or s.slime_prog > 0.01
             or s.module_notice is not None
+            or (s.open and getattr(self, "_ui_moving", False))
         )
         # 30 fps hanya saat bergerak; visualizer 15 fps; panel diam 8 fps
         next_ms = 33 if moving else 66 if s.sys.media_status == "Playing" else 125 if s.open else 500
@@ -2073,7 +2164,7 @@ class PockyRaaIsland(Gtk.Window):
                         right_label: str = None, right_cb=None, hb_id: str = ""):
         """Menggambar header tiap bagian beserta tombol aksi opsional di kanan."""
         t = self.state.theme_colors()
-        draw_text(cr, title, 18, y + 20, size=11, bold=True, color=t["tx2"])
+        draw_text(cr, title, 18, y + 20, size=11, bold=True, color=t["ac"])
 
         if right_label and right_cb:
             rw = text_width(cr, right_label, size=10, bold=True) + 20
@@ -2164,18 +2255,19 @@ class PockyRaaIsland(Gtk.Window):
         self._bat_status = status
         level = int(s.sys.bat) if str(s.sys.bat).isdigit() else None
         name, mins, _ = s.next_prayer()
+        off = s.pill_off
 
-        if level is not None and level <= 15 and status == "Discharging":
+        if "battery" not in off and level is not None and level <= 15 and status == "Discharging":
             act = ("home", f"Baterai lemah {level}%", "warn", None)
-        elif now < getattr(self, "_charge_until", 0.0):
+        elif "charger" not in off and now < getattr(self, "_charge_until", 0.0):
             act = ("home", "Mengisi daya" + (f" {level}%" if level is not None else ""), "ac", None)
-        elif 0 <= mins <= 15:
+        elif "prayer" not in off and 0 <= mins <= 15:
             act = ("day", f"{name} dalam {int(mins)} menit" if mins >= 1 else f"Waktu {name}", "warn", None)
-        elif s.focus_run:
+        elif "focus" not in off and s.focus_run:
             left = max(0, s.focus_left)
             label = "Fokus" if s.focus_mode == "focus" else "Rehat"
             act = ("focus", f"{label} {left // 60:02d}:{left % 60:02d}", "ac", left / max(1, s.focus_tot))
-        elif s.sys.media_status == "Playing":
+        elif "media" not in off and s.sys.media_status == "Playing":
             parts = [s.sys.media_title, s.sys.media_artist]
             if s.sys.media_artist == "Tanpa kontrol pemutar":
                 parts.pop()
@@ -2202,7 +2294,7 @@ class PockyRaaIsland(Gtk.Window):
         cr.clip()
         draw_text(cr, text, left - shift, mid_y + 4, size=11, bold=True, color=t[color])
         cr.restore()
-        if s.sys.media_status == "Playing":
+        if "media" not in s.pill_off and s.sys.media_status == "Playing":
             for b in range(3):
                 bh = 4.0 + abs(math.sin(s.anim_t * 7.0 + b * 1.4)) * 9.0
                 rounded_rect(cr, cx + cw - 58 + b * 4.0, mid_y - bh / 2.0, 2.4, bh, 1.2)
@@ -2240,7 +2332,7 @@ class PockyRaaIsland(Gtk.Window):
         draw_text(cr, now.strftime("%H:%M"), cx + cw / 2.0, mid_y + 5, size=12, bold=True,
                   color=t["tx"], align="center")
 
-        if s.sys.media_status == "Playing":
+        if "media" not in s.pill_off and s.sys.media_status == "Playing":
             for b in range(3):
                 bh = 4.0 + abs(math.sin(s.anim_t * 7.0 + b * 1.4)) * 9.0
                 rounded_rect(cr, cx + cw - 76 + b * 4.0, mid_y - bh / 2.0, 2.4, bh, 1.2)
@@ -2388,13 +2480,13 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         t = s.theme_colors()
         gap = 10
-        col_w = (w - 36 - gap) / 2.0
+        col_w = (w - 28 - gap) / 2.0
 
-        mx, my, mh = 18, y + 6, 98
+        mx, my, mh = 14, y + 6, 98
         rounded_rect(cr, mx, my, col_w, mh, 14)
         set_color(cr, t["sf"])
         cr.fill()
-        draw_text(cr, "Media Player", mx + 12, my + 20, size=10, bold=True, color=t["tx2"])
+        draw_text(cr, "Media Player", mx + 12, my + 20, size=10, bold=True, color=t["ac"])
         if s.sys.media_status != "Stopped" and s.sys.media_title:
             ttl = s.sys.media_title[:26] + ("…" if len(s.sys.media_title) > 26 else "")
             art = (s.sys.media_artist or "Pemutar Aktif")[:28]
@@ -2428,7 +2520,7 @@ class PockyRaaIsland(Gtk.Window):
         rounded_rect(cr, sx, my, col_w, mh, 14)
         set_color(cr, t["sf"])
         cr.fill()
-        draw_text(cr, f"Rak Berkas ({len(s.shelf)})", sx + 12, my + 20, size=10, bold=True, color=t["tx2"])
+        draw_text(cr, f"Rak Berkas ({len(s.shelf)})", sx + 12, my + 20, size=10, bold=True, color=t["ac"])
         if s.shelf:
             clr_w = 46
             rounded_rect(cr, sx + col_w - clr_w - 10, my + 7, clr_w, 18, 9)
@@ -2792,105 +2884,226 @@ class PockyRaaIsland(Gtk.Window):
 
         draw_text(cr, f"Baterai: {s.sys.bat}%", 18, y + 134, size=10, color=t["tx3"])
 
-    def _draw_appearance_and_pos(self, cr: cairo.Context, y: float, w: float):
-        """Menggambar pemilih tema, posisi pulau, auto-hide fullscreen, dan Smart Toggle modul."""
+    # ----------------------------------------------------------
+    # Komponen UI: animasi, kartu, sakelar
+    # ----------------------------------------------------------
+    def _ease(self, key: str, target: float, speed: float = 18.0) -> float:
+        """Nilai yang mendekati target secara halus; langsung pas bila lama tidak digambar."""
+        now = time.monotonic()
+        store = self.__dict__.setdefault("_anim", {})
+        value, last = store.get(key, (target, now))
+        if now - last > 0.3:
+            value = target
+        else:
+            value += (target - value) * (1.0 - math.exp(-speed * min(0.05, now - last)))
+        if abs(target - value) < (0.5 if abs(target) > 2 else 0.005):
+            value = target
+        else:
+            self._ui_moving = True
+        store[key] = (value, now)
+        return value
+
+    def _press_scale(self, hid: str) -> float:
+        pid, at = getattr(self, "_press", ("", 0.0))
+        if pid == hid and time.monotonic() - at < 0.14:
+            self._ui_moving = True
+            return 0.92
+        return 1.0
+
+    def _card(self, cr, x, y, w, h, title: str):
+        t = self.state.theme_colors()
+        rounded_rect(cr, x, y, w, h, 14)
+        set_color(cr, t["sf"])
+        cr.fill()
+        draw_text(cr, title, x + 12, y + 20, size=11, bold=True, color=t["ac"])
+
+    def _hover_fill(self, cr, x, y, w, h, hid: str, r: float = 8):
+        a = self._ease("hov:" + hid, 1.0 if self.state.hover_id == hid else 0.0)
+        if a > 0.01:
+            rounded_rect(cr, x, y, w, h, r)
+            set_color(cr, self.state.theme_colors()["sf2"], a)
+            cr.fill()
+
+    def _switch(self, cr, x, y, on: bool, hid: str, enabled: bool = True):
+        """Sakelar 32x18; knob meluncur dan warna berpindah halus."""
+        t = self.state.theme_colors()
+        p = self._ease("sw:" + hid, 1.0 if on else 0.0)
+        k = self._press_scale(hid)
+        alpha = 1.0 if enabled else 0.4
+        cr.save()
+        cr.translate(x + 16, y + 9)
+        cr.scale(k, k)
+        rounded_rect(cr, -16, -9, 32, 18, 9)
+        set_color(cr, [a + (b - a) * p for a, b in zip(t["sf2"], t["ac"])], alpha)
+        cr.fill()
+        cr.new_sub_path()
+        cr.arc(-7 + 14 * p, 0, 7, 0.0, 2.0 * math.pi)
+        set_color(cr, t["onac"] if p > 0.5 else t["tx2"], alpha)
+        cr.fill()
+        cr.restore()
+
+    def _toggle_row(self, cr, x, y, w, label: str, status: str, on: bool, hid: str, cb, extra: int = 0):
+        """Baris kartu: label, status miring, sakelar. extra = ruang tombol urut di kiri sakelar."""
+        t = self.state.theme_colors()
+        self._hover_fill(cr, x + 4, y + 1, w - 8, 30, hid)
+        lw = draw_text(cr, label, x + 12, y + 20, size=11, bold=True, color=t["tx"] if on else t["tx3"])
+        draw_text(cr, status, x + 18 + lw, y + 20, size=9, italic=True, color=t["tx3"])
+        self._switch(cr, x + w - 42, y + 7, on, hid, enabled=cb is not None)
+        if cb is not None:  # seluruh baris bisa diklik, kecuali area tombol urut
+            self._add_hitbox(x + 4, y + 1, w - 8 - (38 + extra if extra else 0), 30, cb, hid)
+            if extra:
+                self._add_hitbox(x + w - 46, y + 1, 42, 30, cb, hid)
+
+    def _arrow(self, cr, x, y, direction: int, hid: str, cb):
+        t = self.state.theme_colors()
+        if cb is not None:
+            self._hover_fill(cr, x, y, 22, 24, hid, 6)
+            self._add_hitbox(x, y, 22, 24, cb, hid)
+        k = self._press_scale(hid)
+        mx, my = x + 11, y + 12
+        cr.set_line_width(1.6)
+        cr.move_to(mx - 4 * k, my - 2 * k * direction)
+        cr.line_to(mx, my + 2 * k * direction)
+        cr.line_to(mx + 4 * k, my - 2 * k * direction)
+        set_color(cr, t["tx2"], 1.0 if cb else 0.25)
+        cr.stroke()
+
+    def _draw_style_card(self, cr: cairo.Context, y: float, w: float):
+        """Tema (bulatan warna) dan posisi pulau (pilihan bersegmen)."""
         s = self.state
         t = s.theme_colors()
-        self._section_header(cr, y, w, "Tema, Posisi & Modul Ekosistem")
+        x, cw = 14.0, w - 28.0
+        self._card(cr, x, y + 4, cw, 160, "Tampilan")
 
-        # Baris 1: tombol tema
-        items = [
-            ("poko", "PoKo", THEMES["poko"]["ac"]),
-            ("mint", "Mint", THEMES["mint"]["ac"]),
-            ("shadow", "Shadow", THEMES["shadow"]["ac"]),
-            ("gosh", "Gosh", THEMES["gosh"]["ac"]),
-            ("pastel", "Pastel", THEMES["pastel"]["ac"]),
-            ("neon", "Neon", THEMES["neon"]["ac"]),
-        ]
-        gap = 8
-        bw = (w - 36 - gap * (len(items) - 1)) / len(items)
-        bh = 36
-        for i, (key, lbl, sw) in enumerate(items):
-            bx = 18 + i * (bw + gap)
-            by = y + 36
-            is_cur = (s.theme == key)
-            rounded_rect(cr, bx, by, bw, bh, 10)
-            set_color(cr, t["ac"] if is_cur else t["sf2"])
+        themes = (("poko", "PoKo"), ("mint", "Mint"), ("shadow", "Shadow"),
+                  ("gosh", "Gosh"), ("pastel", "Pastel"), ("neon", "Neon"))
+        item = (cw - 16) / len(themes)
+        for i, (key, label) in enumerate(themes):
+            hid, ix = f"theme:{key}", x + 8 + i * item
+            self._hover_fill(cr, ix + 3, y + 30, item - 6, 50, hid, 10)
+            mx, my = ix + item / 2.0, y + 48
+            k = self._press_scale(hid)
+            ring = self._ease("ring:" + key, 1.0 if s.theme == key else 0.0)
+            cr.new_sub_path()
+            cr.arc(mx, my, 9 * k, 0.0, 2.0 * math.pi)
+            set_color(cr, THEMES[key]["ac"])
             cr.fill()
-            cr.arc(bx + 12, by + bh / 2.0, 4.0, 0.0, 2.0 * math.pi)
-            set_color(cr, sw)
-            cr.fill()
-            draw_text(
-                cr, lbl, bx + bw / 2.0 + 5, by + bh / 2.0 + 4,
-                size=10, bold=True, color=t["onac"] if is_cur else t["tx"], align="center"
-            )
+            if ring > 0.01:
+                cr.new_sub_path()
+                cr.arc(mx, my, 10 + 3 * ring, 0.0, 2.0 * math.pi)
+                cr.set_line_width(1.6)
+                set_color(cr, t["tx"], ring)
+                cr.stroke()
+            draw_text(cr, label, mx, y + 74, size=9, bold=s.theme == key,
+                      color=t["tx"] if s.theme == key else t["tx2"], align="center")
 
             def pick_theme(k=key):
                 s.theme = k
                 s.trigger_poko_react("happy")
                 s.save_prefs()
 
-            self._add_hitbox(bx, by, bw, bh, pick_theme, f"theme:{key}")
+            self._add_hitbox(ix, y + 30, item, 50, pick_theme, hid)
 
-        # Baris 2: 4 posisi + 1 tombol auto-hide fullscreen
-        py = y + 80
-        pbw = (w - 36 - 4 * gap) / 5.0
-        for idx, pos_key in enumerate(POSITIONS):
-            bx = 18 + idx * (pbw + gap)
-            is_cur = (s.position == pos_key)
-            rounded_rect(cr, bx, py, pbw, 32, 9)
-            set_color(cr, t["ac"] if is_cur else t["sf2"])
-            cr.fill()
-            draw_text(
-                cr, POS_LABEL[pos_key], bx + pbw / 2.0, py + 20,
-                size=9, bold=True, color=t["onac"] if is_cur else t["tx"], align="center"
-            )
+        sx, sy, sw = x + 8, y + 88, cw - 16
+        seg = sw / len(POSITIONS)
+        rounded_rect(cr, sx, sy, sw, 30, 10)
+        set_color(cr, t["bg"])
+        cr.fill()
+        thumb = self._ease("seg:pos", POSITIONS.index(s.position) * seg)
+        rounded_rect(cr, sx + thumb + 3, sy + 3, seg - 6, 24, 8)
+        set_color(cr, t["ac"])
+        cr.fill()
+        for i, key in enumerate(POSITIONS):
+            draw_text(cr, POS_LABEL[key], sx + i * seg + seg / 2.0, sy + 19, size=10, bold=True,
+                      color=t["onac"] if s.position == key else t["tx2"], align="center")
 
-            def set_pos(pk=pos_key):
+            def set_pos(pk=key):
                 s.position = pk
                 self._apply_window_position()
                 s.save_prefs()
 
-            self._add_hitbox(bx, py, pbw, 32, set_pos, f"pos:{pos_key}")
+            self._add_hitbox(sx + i * seg, sy, seg, 30, set_pos, f"pos:{key}")
 
-        ah_x = 18 + len(POSITIONS) * (pbw + gap)
-        rounded_rect(cr, ah_x, py, pbw, 32, 9)
-        set_color(cr, t["ac"] if s.auto_hide_fs else t["sf2"])
+        fy, fseg = y + 124, sw / len(FONT_SIZES)
+        rounded_rect(cr, sx, fy, sw, 30, 10)
+        set_color(cr, t["bg"])
         cr.fill()
-        draw_text(
-            cr, f"FS:{'ON' if s.auto_hide_fs else 'OFF'}",
-            ah_x + pbw / 2.0, py + 20, size=9, bold=True,
-            color=t["onac"] if s.auto_hide_fs else t["tx"], align="center"
-        )
-        self._add_hitbox(
-            ah_x, py, pbw, 32,
-            lambda: (setattr(s, "auto_hide_fs", not s.auto_hide_fs), s.save_prefs()),
-            "pos:autohide"
-        )
+        index = [k for k, _, _ in FONT_SIZES].index(s.font_size)
+        rounded_rect(cr, sx + self._ease("seg:font", index * fseg) + 3, fy + 3, fseg - 6, 24, 8)
+        set_color(cr, t["ac"])
+        cr.fill()
+        for i, (key, label, _) in enumerate(FONT_SIZES):
+            draw_text(cr, label, sx + i * fseg + fseg / 2.0, fy + 19, size=10, bold=True,
+                      color=t["onac"] if s.font_size == key else t["tx2"], align="center")
 
-        # Baris 3: Smart Toggle integrasi PockyRaa-Menu & PockyRaa-Dock
-        my = y + 120
-        mbw = (w - 36 - gap) / 2.0
-        for idx, (mkey, mlbl, enabled) in enumerate((
-            ("menu", "Menu (Tangan Slime)", s.menu_enabled),
-            ("dock", "Dock (FAB Kapsul)", s.dock_enabled),
-        )):
-            bx = 18 + idx * (mbw + gap)
-            hid = f"mod:{mkey}"
-            is_hov = (s.hover_id == hid)
-            rounded_rect(cr, bx, my, mbw, 32, 9)
-            set_color(cr, t["ac"] if enabled else (t["sf"] if is_hov else t["sf2"]))
-            cr.fill()
-            status_txt = "ON" if enabled else "OFF"
-            draw_text(
-                cr, f"{mlbl}: {status_txt}", bx + mbw / 2.0, my + 20,
-                size=10, bold=True, color=t["onac"] if enabled else t["tx"], align="center"
-            )
-            self._add_hitbox(
-                bx, my, mbw, 32,
-                lambda k=mkey, en=enabled: self.set_module_enabled(k, not en),
-                hid
-            )
+            def set_size(k=key):
+                s.set_font(k)
+                self._act_at = -9.0
+                s.save_prefs()
+
+            self._add_hitbox(sx + i * fseg, fy, fseg, 30, set_size, f"font:{key}")
+
+    def _move_tab(self, key: str, step: int):
+        order = self.state.tab_order
+        i = order.index(key)
+        j = i + step
+        if 0 <= j < len(order):
+            order[i], order[j] = order[j], order[i]
+            self.state.save_prefs()
+
+    def _toggle_tab(self, key: str):
+        if key != FIXED_TAB:
+            self.state.tab_hidden ^= {key}
+            self.state.save_prefs()
+
+    def _toggle_pill(self, key: str):
+        self.state.pill_off ^= {key}
+        self._act_at = -9.0
+        self.state.save_prefs()
+
+    def _draw_custom_cards(self, cr: cairo.Context, y: float, w: float):
+        """Dua kartu sejajar: Tab Island dan Aktivitas Pil."""
+        s = self.state
+        cw = (w - 28.0 - 8.0) / 2.0
+        h = 30 + len(TAB_KEYS) * 32 + 8
+        left, right = 14.0, 22.0 + cw
+        self._card(cr, left, y + 4, cw, h, "Tab Island")
+        self._card(cr, right, y + 4, cw, h, "Aktivitas Pil")
+
+        labels = {key: label for key, label, _ in self.TABS}
+        last = len(s.tab_order) - 1
+        for i, key in enumerate(s.tab_order):
+            ry = self._ease("row:" + key, i * 32.0) + y + 34
+            shown = key not in s.tab_hidden
+            fixed = key == FIXED_TAB
+            status = "selalu" if fixed else "tampil" if shown else "sembunyi"
+            self._toggle_row(cr, left, ry, cw, labels[key], status, shown, f"tabvis:{key}",
+                             None if fixed else (lambda k=key: self._toggle_tab(k)), extra=50)
+            self._arrow(cr, left + cw - 94, ry + 4, -1, f"tabup:{key}",
+                        (lambda k=key: self._move_tab(k, -1)) if i > 0 else None)
+            self._arrow(cr, left + cw - 70, ry + 4, 1, f"tabdn:{key}",
+                        (lambda k=key: self._move_tab(k, 1)) if i < last else None)
+
+        for i, (key, label) in enumerate(PILL_ITEMS):
+            on = key not in s.pill_off
+            self._toggle_row(cr, right, y + 34 + i * 32, cw, label, "tampil" if on else "sembunyi",
+                             on, f"pill:{key}", lambda k=key: self._toggle_pill(k))
+
+    def _draw_module_card(self, cr: cairo.Context, y: float, w: float):
+        s = self.state
+        x, cw = 14.0, w - 28.0
+        rows = (
+            ("Menu", s.menu_enabled, "mod:menu",
+             lambda en=s.menu_enabled: self.set_module_enabled("menu", not en)),
+            ("Dock", s.dock_enabled, "mod:dock",
+             lambda en=s.dock_enabled: self.set_module_enabled("dock", not en)),
+            ("Auto-sembunyi", s.auto_hide_fs, "pos:autohide",
+             lambda: (setattr(s, "auto_hide_fs", not s.auto_hide_fs), s.save_prefs())),
+        )
+        self._card(cr, x, y + 4, cw, 72, "Modul dan Perilaku")
+        col = cw / len(rows)
+        for i, (label, on, hid, cb) in enumerate(rows):
+            self._toggle_row(cr, x + i * col, y + 36, col, label, "aktif" if on else "mati", on, hid, cb)
 
     TABS = (
         ("home", "Beranda", ("actionbar", "greeting", "mediashelf")),
@@ -2898,7 +3111,7 @@ class PockyRaaIsland(Gtk.Window):
         ("focus", "Fokus", ("focus", "water")),
         ("notes", "Catatan", ("todos", "notes")),
         ("tools", "Alat", ("quickcmd", "system")),
-        ("look", "Gaya", ("appearance",)),
+        ("look", "Gaya", ("style", "cards", "modules")),
     )
     TAB_H = 46
 
@@ -2907,15 +3120,21 @@ class PockyRaaIsland(Gtk.Window):
         s.tab, s.scroll_y, s.scroll_tgt, s.popover = key, 0.0, 0.0, None
         self._wake_loop()
 
+    def _tabs(self) -> list:
+        """Tab yang tampil, sesuai urutan pilihan pengguna."""
+        by_key = {entry[0]: entry for entry in self.TABS}
+        return [by_key[k] for k in self.state.visible_tabs()]
+
     def _step_tab(self, step: int):
-        keys = [k for k, _, _ in self.TABS]
-        self._set_tab(keys[(keys.index(self.state.tab) + step) % len(keys)])
+        keys = self.state.visible_tabs()
+        i = keys.index(self.state.tab) if self.state.tab in keys else 0
+        self._set_tab(keys[(i + step) % len(keys)])
 
     def _panel_h(self) -> float:
         """Tinggi panel mengikuti isi tab aktif, dibatasi DIM["open_h"]."""
         s = self.state
         if s.popover or s.module_notice is not None:
-            return float(DIM["open_h"])
+            return float(min(500, DIM["open_h"]))
         body = sum(h for _, h, _ in self._sections())
         return float(min(DIM["open_h"], 2 * DIM["pad"] + self.TAB_H + body + 8))
 
@@ -2927,13 +3146,18 @@ class PockyRaaIsland(Gtk.Window):
         rounded_rect(cr, x, y, w, h, h / 2.0)
         set_color(cr, t["sf"])
         cr.fill()
-        item = w / len(self.TABS)
-        for i, (key, label, _) in enumerate(self.TABS):
+        tabs = self._tabs()
+        item = w / len(tabs)
+        keys = [k for k, _, _ in tabs]
+        if s.tab in keys:
+            ax = self._ease("tabpill", keys.index(s.tab) * item, 16.0)
+            rounded_rect(cr, x + ax + 3, y + 3, item - 6, h - 6, (h - 6) / 2.0)
+            set_color(cr, t["ac"])
+            cr.fill()
+        for i, (key, label, _) in enumerate(tabs):
             ix, active, hb = x + i * item, s.tab == key, f"tab:{key}"
-            if active or s.hover_id == hb:
-                rounded_rect(cr, ix + 3, y + 3, item - 6, h - 6, (h - 6) / 2.0)
-                set_color(cr, t["ac"] if active else t["sf2"])
-                cr.fill()
+            if not active:
+                self._hover_fill(cr, ix + 3, y + 3, item - 6, h - 6, hb, (h - 6) / 2.0)
             draw_text(cr, label, ix + item / 2.0, y + 21, size=10, bold=True,
                       color=t["onac"] if active else t["tx2"], align="center")
             self._add_hitbox(ix, y, item, h, lambda k=key: self._set_tab(k), hb, layer="fixed")
@@ -2976,10 +3200,53 @@ class PockyRaaIsland(Gtk.Window):
             ("todos", 42 + max(1, len(self.state.todos)) * 34, self._draw_todos),
             ("notes", 50 + self._notes_box_h(), self._draw_notes),
             ("system", 146, self._draw_system),
-            ("appearance", 166, self._draw_appearance_and_pos),
+            ("style", 172, self._draw_style_card),
+            ("cards", 30 + len(TAB_KEYS) * 32 + 16, self._draw_custom_cards),
+            ("modules", 84, self._draw_module_card),
         ]
         wanted = next(ids for key, _, ids in self.TABS if key == self.state.tab)
-        return [sec for sec in every if sec[0] in wanted]
+        return [(sid, h + (self.CARD_GAP if sid in self.CARDED else 0), fn)
+                for sid, h, fn in every if sid in wanted]
+
+    CARD_GAP = 10
+    CARDED = ("actionbar", "greeting", "calendar", "prayer", "quickcmd", "focus",
+              "water", "todos", "notes", "system")
+
+    def _draw_in_card(self, cr, y: float, w: float, h: float, fn):
+        """Menggambar satu bagian di dalam kartu, sedikit masuk dari tepinya."""
+        rounded_rect(cr, 14, y + 4, w - 28, h - 6, 14)
+        set_color(cr, self.state.theme_colors()["sf"])
+        cr.fill()
+        cr.save()
+        cr.translate(12, 2)
+        self._hb_dx, self.state.in_card = 12.0, True
+        try:
+            fn(cr, y, w - 24)
+        finally:
+            self._hb_dx, self.state.in_card = 0.0, False
+            cr.restore()
+        # hitbox ikut turun 2 px bersama gambarnya
+        for hb in self.state.hitboxes:
+            if hb["layer"] == "scroll" and y <= hb["y"] < y + h - 2 and not hb.get("shifted"):
+                hb["y"] += 2
+                hb["shifted"] = True
+
+    def _draw_touch_feedback(self, cr):
+        """Sorotan halus saat tombol disorot atau diklik (tab selain Gaya)."""
+        s = self.state
+        pid, at = getattr(self, "_press", ("", 0.0))
+        pressed = time.monotonic() - at < 0.14
+        for hb in s.hitboxes:
+            if hb["layer"] != "scroll":
+                continue
+            down = pressed and hb["id"] == pid
+            a = self._ease("fx:" + hb["id"], 0.14 if down else 0.07 if hb["id"] == s.hover_id else 0.0)
+            if down:
+                self._ui_moving = True
+            if a > 0.005:
+                rounded_rect(cr, hb["x"], hb["y"], hb["w"], hb["h"], 9)
+                set_color(cr, s.theme_colors()["tx"], a)
+                cr.fill()
 
     def _draw_wifi_popover(self, cr: cairo.Context, cx: float, cy: float, cw: float):
         """Menggambar popover pengaturan dan pemindaian jaringan Wi-Fi."""
@@ -3208,10 +3475,15 @@ class PockyRaaIsland(Gtk.Window):
         cr.translate(vx, vy - s.scroll_y)
 
         cur_y = 0.0
-        for _, sh, fn in secs:
+        for sid, sh, fn in secs:
             if cur_y + sh >= s.scroll_y - 8 and cur_y <= s.scroll_y + vh + 8:
-                fn(cr, cur_y, vw)
+                if sid in self.CARDED:
+                    self._draw_in_card(cr, cur_y, vw, sh, fn)
+                else:
+                    fn(cr, cur_y, vw)
             cur_y += sh
+        if s.tab != "look" and s.popover is None and s.module_notice is None:
+            self._draw_touch_feedback(cr)
 
         cr.restore()
         self._draw_tabs(cr, cx, cy, cw)
@@ -3283,6 +3555,7 @@ class PockyRaaIsland(Gtk.Window):
         s = self.state
         t = s.theme_colors()
         s.hitboxes = []
+        self._ui_moving = False
 
         cr.save()
         cr.set_operator(cairo.OPERATOR_CLEAR)
@@ -3334,6 +3607,13 @@ class PockyRaaIsland(Gtk.Window):
         return False
 
     def on_motion(self, _widget, event):
+        before = self.state.hover_id
+        result = self._track_motion(event)
+        if self.state.open and self.state.hover_id != before:
+            self._wake_loop()
+        return result
+
+    def _track_motion(self, event):
         """Melacak posisi kursor, memicu tangan slime (jika aktif), dan status hover."""
         s = self.state
         s.mouse_x = float(event.x)
@@ -3435,6 +3715,7 @@ class PockyRaaIsland(Gtk.Window):
             if s.input_mode is None:
                 h_scroll = self._hit_test(px - s.view_x, py - s.view_y + s.scroll_y, "scroll")
                 if h_scroll:
+                    self._press = (h_scroll["id"], time.monotonic())
                     h_scroll["cb"]()
                     self._wake_loop()
                     self.queue_draw()

@@ -24,7 +24,10 @@ Rencana jangka panjang: Rust + Slint, lintas platform, plugin `pockyraa` (semua)
 | Tema default "PoKo Malam" (`poko`) | Selesai di island, dock, menu |
 | Maskot kepala kucing PoKo | Island dan dock (saat hover) |
 | Island bertab: Beranda, Jadwal, Fokus, Catatan, Alat, Gaya | Selesai |
-| Pil hidup (aktivitas) | Baru, belum diuji di perangkat |
+| Pil hidup (aktivitas) | Berjalan; jenis aktivitas bisa dipilih (P15, belum diuji) |
+| Pengaturan tab island | Tampil/sembunyi dan urutan di tab Gaya (P15, belum diuji) |
+| Tab Gaya berbasis kartu dan sakelar, animasi hover/klik/tab | P16, belum diuji |
+| Pil saat login (P14) dan pencahayaan (P13) | Lolos uji pengguna |
 | Input teks GTK asli | Selesai |
 | Player MPRIS + cadangan `pactl` | Selesai, kontrol perlu diuji lebih luas |
 | Menu | Mengikuti mockup: tab garis bawah, ikon dalam kotak, Aksi cepat, foto profil; belum diuji |
@@ -34,13 +37,14 @@ Rencana jangka panjang: Rust + Slint, lintas platform, plugin `pockyraa` (semua)
 
 | Berkas | Isi |
 |---|---|
-| `pockyraa.py` | Island. `DIM` ukuran, `THEMES` warna, `draw_poko_head`, `TABS`, `_sections`, `_draw_idle`, `_activity`, `_draw_activity`, `_build_editor`, `refresh_media`, `on_tick` |
+| `pockyraa.py` | Island. `DIM` ukuran, `THEMES` warna, `draw_poko_head`, `TAB_KEYS`, `PILL_ITEMS`, `TABS`, `_tabs`, `_ease`, `_card`, `_switch`, `_toggle_row`, `_draw_style_card`, `_draw_custom_cards`, `_draw_module_card`, `sync_prefs`, `_sections`, `_draw_idle`, `_activity`, `_draw_activity`, `_build_editor`, `refresh_media`, `on_tick` |
 | `pockyraa_dock.py` | Dock. Salinan `THEMES` dan `draw_poko_head` |
 | `pockyraa_menu.py` | Menu. Salinan `THEMES`, `generate_css`, `_relayout` |
 | `installers/`, `src/common.sh`, `build.sh` | Pemasang |
 
 - `THEMES["poko"]` ada di **tiga berkas**, `draw_poko_head` di **dua berkas**: ubah bersamaan.
-- Preferensi: `~/.local/state/pockyraa/prefs.txt`.
+- Preferensi: `~/.local/state/pockyraa/prefs.txt`. Dipakai bersama menu, dock, dan installer; island memantau perubahan berkas dan mempertahankan baris yang tidak dikenalnya.
+- Kunci baru: `tab_order`, `tab_hidden`, `pill_off` (dipisah koma).
 - Salinan terpasang: `~/.local/share/pockyraa/` (ini yang dijalankan dari menu dan dock).
 - Prioritas pil: baterai lemah, charger, sholat (15 menit), fokus, media.
 
@@ -61,6 +65,7 @@ Sandbox AI sejauh ini tidak bisa menjalankan GTK: pengujian hanya sintaks dan GT
 - Pil: lebar berubah mulus, klik tembus di kiri-kanan pil, lengan menu di posisi atas/kiri/kanan/notch.
 - Pil: charger dan baterai lemah, pengingat sholat, hitung mundur fokus, judul panjang bergeser.
 - Jendela input: fokus keyboard dan posisinya.
+- Pengaturan tab dan aktivitas pil; tema dari menu langsung terpakai di island (P15).
 - Dock: deteksi desktop aktif, lengkung di tepi/sudut, klik kunci, dua lengan/L, flyout, seret.
 - Menu: Aksi cepat (nmcli, bluetoothctl, pactl, brightnessctl), dialog foto profil.
 - Menu 4 kolom. Kostum PoKo di kepala. Enam pilihan tema di menu.
@@ -69,7 +74,7 @@ Sandbox AI sejauh ini tidak bisa menjalankan GTK: pengujian hanya sintaks dan GT
 
 1. Perbaiki temuan uji pil hidup.
 2. Lanjutkan menu (animasi, chip yang terpotong) dan dock (penanda aplikasi aktif) sesuai tangkapan layar.
-3. Halaman pengaturan: tab/modul tampil dan urutannya, isi pil, ukuran, opasitas, buka saat hover.
+3. Pengaturan tahap 2: ukuran, opasitas, buka saat hover, dock selalu tampil atau sembunyi.
 4. Ekspresi PoKo mengikuti keadaan.
 5. Installer, README, tangkapan layar; uji Debian/Ubuntu.
 6. Rust + Slint.
@@ -186,3 +191,32 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Berkas: `pockyraa.py`, `INVENTARIS.md`.
 - Pengujian: sintaks saja; gejala login tidak bisa ditiru. Penyebab masih dugaan.
 - Status: menunggu uji restart. Bila masih terpotong, minta `xwininfo -root -tree | grep -i pocky` sebelum pil diklik. P13 (pencahayaan) belum ada laporan.
+
+### P15 | 2026-12-31 | pockyraa-kustomisasi-pil-island.patch
+- Permintaan: pilih tab island beserta urutannya, pilih aktivitas pil; perbaiki island yang hanya membaca `prefs.txt` saat mulai. Pengguna menyatakan P13 dan P14 lolos uji.
+- Perubahan: bagian "Tab Island" dan "Aktivitas Pil" di tab Gaya (Gaya selalu tampil); `sync_prefs` tiap 1,5 detik dan sebelum menyimpan; penulisan `prefs.txt` atomik. Media dimatikan juga menyembunyikan batang equalizer.
+- Berkas: `pockyraa.py`, `INVENTARIS.md`.
+- Pengujian: sintaks; logika preferensi, tab, dan pil dengan GTK tiruan. Tampilan belum diuji.
+- Status: menunggu uji pengguna.
+
+### P16 | 2026-12-31 | pockyraa-gaya-kartu.patch
+- Permintaan: tab Gaya lebih ringkas dan premium: dua kartu sejajar, sakelar dengan status miring, animasi. Patch A dari dua tahap.
+- Perubahan: komponen `_ease`, `_card`, `_switch`, `_toggle_row`; tema jadi bulatan warna, posisi jadi pilihan bersegmen, modul dan layar penuh jadi sakelar; penanda tab meluncur. Loop 30 fps hanya selama animasi. Patch B (tab lain) belum dikerjakan.
+- Berkas: `pockyraa.py`, `INVENTARIS.md`.
+- Pengujian: sintaks, callback dan hitbox dengan Cairo tiruan. Tampilan dan CPU belum diuji.
+- Status: menunggu uji pengguna.
+
+### P17 | 2026-12-31 | pockyraa-tinggi-dan-huruf.patch
+- Permintaan: tab Gaya tanpa gulir; huruf island lebih kecil atau bisa diatur.
+- Perubahan: batas tinggi panel 620 (mengikuti layar); Modul jadi tiga kolom; pengaturan ukuran huruf (kunci `font`: kecil/sedang/besar, bawaan kecil). Daftar tugas yang sangat panjang masih bisa digulir.
+- Berkas: `pockyraa.py`, `INVENTARIS.md`.
+- Pengujian: sintaks dan logika dengan GTK/Cairo tiruan. Tampilan belum diuji.
+- Status: menunggu uji pengguna. Patch B (tab lain) belum dikerjakan.
+
+### P18 | 2026-12-31 | pockyraa-kartu-semua-tab.patch
+- Permintaan: Patch B, gaya kartu untuk Beranda, Jadwal, Fokus, Catatan, dan Alat.
+- Perubahan: `_draw_in_card` membungkus tiap bagian; judul beraksen; `_draw_touch_feedback` memberi sorotan hover dan klik.
+- Berkas: `pockyraa.py`, `INVENTARIS.md`.
+- Pengujian: sintaks, tinggi tab, dan hitbox dengan GTK/Cairo tiruan. Tampilan belum diuji.
+- Status: menunggu uji pengguna.
+
