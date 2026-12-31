@@ -220,3 +220,9 @@ Format tetap, entri baru ditambahkan **paling bawah**, entri lama tidak diubah. 
 - Pengujian: sintaks, tinggi tab, dan hitbox dengan GTK/Cairo tiruan. Tampilan belum diuji.
 - Status: menunggu uji pengguna.
 
+### P19 | 2027-01-01 | pockyraa-folder-rumah.patch
+- Permintaan: terminal yang dibuka dari island, dock, dan menu selalu berada di `~/pockyraa`.
+- Perubahan: ketiga program pindah ke folder rumah saat mulai; sebelumnya folder kerja pemanggil (installer di folder repo) ikut diwariskan.
+- Berkas: `pockyraa.py`, `pockyraa_dock.py`, `pockyraa_menu.py`, `INVENTARIS.md`.
+- Pengujian: sintaks. Belum diuji di perangkat.
+- Status: menunggu uji pengguna.

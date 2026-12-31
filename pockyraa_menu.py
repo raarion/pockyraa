@@ -34,6 +34,9 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 import cairo  # noqa: E402
 
+# Mulai dari folder rumah, agar terminal dan aplikasi yang diluncurkan tidak mewarisi folder pemanggil.
+os.chdir(os.path.expanduser("~"))
+
 __version__ = "2.0.0"
 APP_ID = "id.pockyraa.Menu"
 log = logging.getLogger("pockyraa.menu")

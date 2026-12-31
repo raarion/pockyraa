@@ -48,6 +48,9 @@ def detach_from_terminal_if_needed():
 
 
 detach_from_terminal_if_needed()
+
+# Mulai dari folder rumah, agar terminal dan aplikasi yang diluncurkan tidak mewarisi folder pemanggil.
+os.chdir(os.path.expanduser("~"))
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
 import gi
